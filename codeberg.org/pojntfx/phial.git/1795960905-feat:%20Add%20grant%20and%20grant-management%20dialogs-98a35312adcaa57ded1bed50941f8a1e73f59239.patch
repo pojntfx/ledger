@@ -1,0 +1,1573 @@
+From 98a35312adcaa57ded1bed50941f8a1e73f59239 Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Sun, 29 Nov 2026 15:01:45 +0100
+Subject: [PATCH] feat: Add grant and grant-management dialogs
+---
+diff --git a/assets/resources/grant-dialog.blp b/assets/resources/grant-dialog.blp
+new file mode 100644
+index 0000000000000000000000000000000000000000..cccd0b9cad6f21135a40f09ad5d3e7e41609475d
+--- /dev/null
++++ b/assets/resources/grant-dialog.blp
+@@ -0,0 +1,100 @@
++using Gtk 4.0;
++using Adw 1;
++
++template $PhialGrantDialog: Adw.Dialog {
++  title: _("Grant Access");
++
++  child: Adw.ToolbarView grant_dialog_toolbar {
++    [top]
++    Adw.HeaderBar header_bar {
++      show-start-title-buttons: false;
++      show-end-title-buttons: false;
++
++      [start]
++      Button cancel_button {
++        label: _("_Cancel");
++        use-underline: true;
++        action-name: "window.close";
++      }
++
++      [start]
++      ToggleButton search_button {
++        visible: false;
++        active: bind search_bar.search-mode-enabled bidirectional;
++        icon-name: "system-search-symbolic";
++        tooltip-text: _("Search Machines");
++      }
++
++      title-widget: Adw.WindowTitle grant_dialog_title {
++        title: _("Grant Access");
++      };
++
++      [end]
++      Button grant_button {
++        label: _("_Grant");
++        use-underline: true;
++        styles [
++          "suggested-action",
++        ]
++      }
++    }
++
++    [top]
++    SearchBar search_bar {
++      key-capture-widget: grant_dialog_toolbar;
++
++      SearchEntry search_entry {
++        placeholder-text: _("Search machines");
++        max-width-chars: 28;
++        search-delay: 100;
++      }
++    }
++
++    content: Adw.PreferencesPage {
++      Adw.PreferencesGroup grant_form_group {
++        Adw.ComboRow machine_row {
++          title: _("_Machine");
++          use-underline: true;
++        }
++
++        Adw.SpinRow uses_row {
++          title: _("_Use Limit");
++          use-underline: true;
++          subtitle: _("0 means unlimited uses");
++          numeric: true;
++          digits: 0;
++          adjustment: Adjustment {
++            lower: 0;
++            upper: 100;
++            value: 0;
++            step-increment: 1;
++            page-increment: 10;
++          };
++        }
++
++        Adw.ComboRow expiry_row {
++          title: _("_Expiry");
++          use-underline: true;
++          selected: 1;
++        }
++
++        Adw.SwitchRow restorable_row {
++          title: _("_Restore on Restart");
++          use-underline: true;
++          subtitle: _("Reactivate the grant after the machine restarts");
++        }
++      }
++
++      Adw.PreferencesGroup manage_grants_group {
++        visible: false;
++
++        Gtk.ListBox manage_grants_list {
++          selection-mode: none;
++          styles [
++            "boxed-list",
++          ]
++        }
++      }
++    };
++  };
++}
+diff --git a/assets/resources/index.go b/assets/resources/index.go
+index 6791d4a97388c86b29a7bf6132bfa0b768d6d5bd..ecfcfc08043c954f6eb7b0b27c5c6318bfaadafd 100644
+--- a/assets/resources/index.go
++++ b/assets/resources/index.go
+@@ -42,6 +42,7 @@ 	ResourceCreateMachineDialogUIPath  = path.Join(AppPath, "create-machine-dialog.ui")
+ 	ResourceInstallMachineDialogUIPath = path.Join(AppPath, "install-machine-dialog.ui")
+ 	ResourceMachinePageUIPath          = path.Join(AppPath, "machine-page.ui")
+ 	ResourceAddTokenDialogUIPath       = path.Join(AppPath, "add-token-dialog.ui")
++	ResourceGrantDialogUIPath          = path.Join(AppPath, "grant-dialog.ui")
+ 	ResourceShortcutsDialogUIPath      = path.Join(AppPath, "shortcuts-dialog.ui")
+ 	ResourceMetainfoPath               = path.Join(AppPath, "metainfo.xml")
+ 	ResourceIconPath                   = path.Join(AppPath, "icon.svg")
+diff --git a/assets/resources/index.gresource.xml b/assets/resources/index.gresource.xml
+index 14e6bcd84f703ea05f22c77b5275d2ac155e7fda..43e1152ef852ebbb17c3fdda125bd9160e2cb41d 100644
+--- a/assets/resources/index.gresource.xml
++++ b/assets/resources/index.gresource.xml
+@@ -8,6 +8,7 @@         <file>create-machine-dialog.ui</file>
+         <file>install-machine-dialog.ui</file>
+         <file>machine-page.ui</file>
+         <file>add-token-dialog.ui</file>
++        <file>grant-dialog.ui</file>
+         <file>shortcuts-dialog.ui</file>
+         <file>style.css</file>
+         <file>metainfo.xml</file>
+diff --git a/internal/components/grant_dialog.go b/internal/components/grant_dialog.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..e4ee8c90f993ca3774603a8b6af062aba2948167
+--- /dev/null
++++ b/internal/components/grant_dialog.go
+@@ -0,0 +1,635 @@
++package components
++
++import (
++	"context"
++	"fmt"
++	"log/slog"
++	"runtime"
++	"strings"
++	"time"
++	"unsafe"
++
++	"codeberg.org/pojntfx/phial/assets/resources"
++	"codeberg.org/pojntfx/phial/pkg/state"
++	"codeberg.org/puregotk/puregotk/v4/adw"
++	"codeberg.org/puregotk/puregotk/v4/gdk"
++	"codeberg.org/puregotk/puregotk/v4/glib"
++	"codeberg.org/puregotk/puregotk/v4/gobject"
++	"codeberg.org/puregotk/puregotk/v4/gtk"
++	. "github.com/pojntfx/go-gettext/pkg/i18n"
++)
++
++var (
++	gTypeGrantDialog gobject.Type
++)
++
++type GrantDialog struct {
++	adw.Dialog
++
++	ctx      context.Context
++	store    *state.Store
++	log      *slog.Logger
++	onNotice func(string)
++
++	title             *adw.WindowTitle
++	headerBar         *adw.HeaderBar
++	cancelButton      *gtk.Button
++	confirmButton     *gtk.Button
++	searchButton      *gtk.ToggleButton
++	searchEntry       *gtk.SearchEntry
++	grantFormGroup    *adw.PreferencesGroup
++	machineRow        *adw.ComboRow
++	usesRow           *adw.SpinRow
++	expiryRow         *adw.ComboRow
++	restorableRow     *adw.SwitchRow
++	manageGrantsGroup *adw.PreferencesGroup
++	manageGrantsList  *gtk.ListBox
++	kind              state.GrantKind
++	name              string
++	managing          bool
++	machines          []state.MachineInfo
++	callbacks         []interface{}
++	manageCallbacks   []interface{}
++}
++
++func NewGrantDialog(ctx context.Context, store *state.Store, log *slog.Logger, onNotice func(string)) GrantDialog {
++	obj := gobject.NewObject(gTypeGrantDialog, "css-name")
++	gobject.IncreaseRef(obj.GoPointer())
++
++	var v GrantDialog
++	obj.Cast(&v)
++
++	dialog := (*GrantDialog)(unsafe.Pointer(obj.GetData(dataKeyGoInstance)))
++	dialog.ctx = ctx
++	dialog.store = store
++	dialog.log = log
++	dialog.onNotice = onNotice
++	dialog.machines = []state.MachineInfo{}
++	dialog.manageCallbacks = []interface{}{}
++
++	onClosed := func(adw.Dialog) {
++		dialog.managing = false
++	}
++	dialog.callbacks = append(dialog.callbacks, &onClosed)
++	dialog.ConnectClosed(&onClosed)
++
++	onConfirm := func(gtk.Button) {
++		dialog.confirm()
++	}
++	dialog.callbacks = append(dialog.callbacks, &onConfirm)
++	dialog.confirmButton.ConnectClicked(&onConfirm)
++
++	onSearchChanged := func(gtk.SearchEntry) {
++		if dialog.managing {
++			dialog.populateManageGrants()
++
++			return
++		}
++		dialog.refreshMachineModel()
++	}
++	dialog.callbacks = append(dialog.callbacks, &onSearchChanged)
++	dialog.searchEntry.ConnectSearchChanged(&onSearchChanged)
++
++	onKeyPressed := func(_ gtk.EventControllerKey, keyval uint32, _ uint32, state gdk.ModifierType) bool {
++		if int32(keyval) == gdk.KEY_Escape {
++			if dialog.searchButton.GetActive() {
++				dialog.searchButton.SetActive(false)
++			} else {
++				dialog.Close()
++			}
++
++			return true
++		}
++
++		if int32(keyval) == gdk.KEY_f && state&gdk.ControlMaskValue != 0 && dialog.managing {
++			dialog.searchButton.SetActive(!dialog.searchButton.GetActive())
++			if dialog.searchButton.GetActive() {
++				dialog.searchEntry.GrabFocus()
++			}
++
++			return true
++		}
++
++		return false
++	}
++	dialog.callbacks = append(dialog.callbacks, &onKeyPressed)
++
++	keyController := gtk.NewEventControllerKey()
++	keyController.SetPropagationPhase(gtk.PhaseCaptureValue)
++	keyController.ConnectKeyPressed(&onKeyPressed)
++	dialog.Widget.AddController(&keyController.EventController)
++
++	return v
++}
++
++type grantExpiryOption struct {
++	label    string
++	duration time.Duration
++}
++
++func grantExpiryOptions() []grantExpiryOption {
++	return []grantExpiryOption{
++		{label: L("15 minutes"), duration: 15 * time.Minute},
++		{label: L("1 hour"), duration: time.Hour},
++		{label: L("4 hours"), duration: 4 * time.Hour},
++		{label: L("1 day"), duration: 24 * time.Hour},
++		{label: L("1 week"), duration: 7 * 24 * time.Hour},
++		{label: L("30 days"), duration: 30 * 24 * time.Hour},
++		{label: L("No expiry")},
++	}
++}
++
++func (w *GrantDialog) Open(kind state.GrantKind, name string, parent *gtk.Widget) {
++	w.kind = kind
++	w.name = name
++	w.managing = false
++
++	w.Dialog.SetTitle(L("Grant Access"))
++	w.title.SetTitle(L("Grant Access"))
++	w.title.SetSubtitle(name)
++	w.headerBar.SetShowEndTitleButtons(false)
++	w.cancelButton.SetVisible(true)
++	w.searchButton.SetVisible(false)
++	w.searchButton.SetActive(false)
++	w.confirmButton.SetVisible(true)
++	w.confirmButton.SetLabel(L("_Grant"))
++	w.grantFormGroup.SetVisible(true)
++	w.manageGrantsGroup.SetVisible(false)
++	w.machineRow.SetVisible(true)
++	w.confirmButton.RemoveCssClass("destructive-action")
++	w.confirmButton.AddCssClass("suggested-action")
++	w.expiryRow.SetVisible(true)
++	w.restorableRow.SetVisible(true)
++	w.usesRow.SetVisible(w.allowsUseLimit())
++	w.usesRow.SetValue(0)
++
++	options := grantExpiryOptions()
++	labels := make([]string, len(options))
++	for index, option := range options {
++		labels[index] = option.label
++	}
++	w.expiryRow.SetModel(gtk.NewStringList(labels))
++	w.expiryRow.SetSelected(1)
++	w.restorableRow.SetActive(false)
++
++	w.machines = w.machines[:0]
++	linked := map[string]bool{}
++	for _, machine := range w.store.ActiveGrantTargets(kind, name) {
++		linked[machine] = true
++	}
++
++	allMachines := w.store.Machines()
++	names := []string{}
++	selected := 0
++	hasLinkable := false
++	for _, machine := range allMachines {
++		if !machine.Linkable() {
++			continue
++		}
++		hasLinkable = true
++		if linked[machine.Name] {
++			continue
++		}
++		if machine.Active() {
++			selected = len(names)
++		}
++		names = append(names, machine.Name)
++		w.machines = append(w.machines, machine)
++	}
++
++	if len(w.machines) == 0 {
++		switch {
++		case len(allMachines) == 0:
++			w.onNotice(L("Create a machine first"))
++		case !hasLinkable:
++			w.onNotice(L("Install a machine first"))
++		default:
++			w.onNotice(L("Access is already granted to every machine"))
++		}
++
++		return
++	}
++
++	w.machineRow.SetModel(gtk.NewStringList(names))
++	w.machineRow.SetSelected(uint32(selected))
++	w.confirmButton.SetSensitive(true)
++	w.Dialog.Present(parent)
++	w.machineRow.GrabFocus()
++}
++
++func (w *GrantDialog) refreshMachineModel() {
++	query := strings.ToLower(strings.TrimSpace(w.searchEntry.GetText()))
++	selectedName := ""
++	if selected := int(w.machineRow.GetSelected()); selected >= 0 && selected < len(w.machines) {
++		selectedName = w.machines[selected].Name
++	}
++
++	names := []string{}
++	selected := 0
++	for _, machine := range w.machines {
++		if !strings.Contains(strings.ToLower(machine.Name), query) {
++			continue
++		}
++		if machine.Name == selectedName {
++			selected = len(names)
++		}
++		names = append(names, machine.Name)
++	}
++
++	w.machineRow.SetModel(gtk.NewStringList(names))
++	if len(names) > 0 {
++		w.machineRow.SetSelected(uint32(selected))
++	}
++	w.confirmButton.SetSensitive(len(names) > 0)
++}
++
++func (w *GrantDialog) OpenManage(kind state.GrantKind, name string, parent *gtk.Widget) {
++	w.kind = kind
++	w.name = name
++	w.managing = true
++
++	w.Dialog.SetTitle(L("Manage Grants"))
++	w.title.SetTitle(L("Manage Grants"))
++	w.title.SetSubtitle(name)
++	w.headerBar.SetShowEndTitleButtons(true)
++	w.cancelButton.SetVisible(false)
++	w.searchButton.SetVisible(true)
++	w.searchEntry.SetText("")
++	w.confirmButton.SetVisible(false)
++	w.grantFormGroup.SetVisible(false)
++	w.manageGrantsGroup.SetVisible(true)
++	w.machineRow.SetVisible(false)
++	w.usesRow.SetVisible(false)
++	w.expiryRow.SetVisible(false)
++	w.restorableRow.SetVisible(false)
++
++	w.populateManageGrants()
++	w.Dialog.Present(parent)
++}
++
++func (w *GrantDialog) populateManageGrants() {
++	for _, callback := range w.manageCallbacks {
++		if err := glib.UnrefCallback(callback); err != nil {
++			w.log.Error("Could not unref callback", "err", err)
++		}
++	}
++	w.manageCallbacks = w.manageCallbacks[:0]
++	w.manageGrantsList.RemoveAll()
++
++	targets := w.store.ActiveGrantTargets(w.kind, w.name)
++	query := strings.ToLower(strings.TrimSpace(w.searchEntry.GetText()))
++	visible := []string{}
++	for _, machine := range targets {
++		if strings.Contains(strings.ToLower(machine), query) {
++			visible = append(visible, machine)
++		}
++	}
++
++	if len(visible) == 0 {
++		title := L("No Active Grants")
++		if len(targets) > 0 {
++			title = L("No Matching Grants")
++		}
++		row := adw.NewActionRow()
++		row.SetTitle(title)
++		row.AddCssClass("dim-label")
++		row.SetSensitive(false)
++		w.manageGrantsList.Append(&row.PreferencesRow.ListBoxRow.Widget)
++
++		return
++	}
++
++	for _, machine := range visible {
++		row := adw.NewActionRow()
++		row.SetIconName("computer-symbolic")
++		row.SetTitle(machine)
++
++		button := gtk.NewButton()
++		button.SetIconName("list-remove-symbolic")
++		button.SetTooltipText(L("Revoke Access"))
++		button.SetHasFrame(false)
++		button.SetValign(gtk.AlignCenterValue)
++		button.AddCssClass("destructive-action")
++
++		target := state.GrantTarget{
++			Kind:    w.kind,
++			Name:    w.name,
++			Machine: machine,
++		}
++		onRevoke := func(gtk.Button) {
++			w.confirmRevoke(target)
++		}
++		w.manageCallbacks = append(w.manageCallbacks, &onRevoke)
++		button.ConnectClicked(&onRevoke)
++		row.AddSuffix(&button.Widget)
++		w.manageGrantsList.Append(&row.PreferencesRow.ListBoxRow.Widget)
++	}
++}
++
++func (w *GrantDialog) allowsUseLimit() bool {
++	if w.kind != state.GrantKindToken {
++		return true
++	}
++
++	for _, secret := range w.store.Secrets() {
++		if secret.Name == w.name {
++			return secret.Mode == state.SecretModeProxy
++		}
++	}
++
++	return false
++}
++
++func (w *GrantDialog) expiry() time.Time {
++	options := grantExpiryOptions()
++	selected := int(w.expiryRow.GetSelected())
++	if selected < 0 || selected >= len(options) || options[selected].duration == 0 {
++		return time.Time{}
++	}
++
++	return time.Now().Add(options[selected].duration)
++}
++
++func (w *GrantDialog) confirm() {
++	selected := int(w.machineRow.GetSelected())
++	if selected < 0 || selected >= len(w.machines) {
++		return
++	}
++
++	maxUses := 0
++	if w.allowsUseLimit() {
++		maxUses = int(w.usesRow.GetValue())
++	}
++
++	target := state.GrantTarget{
++		Kind:    w.kind,
++		Name:    w.name,
++		Machine: w.machines[selected].Name,
++	}
++	expiresAt := w.expiry()
++	restorable := w.restorableRow.GetActive()
++	requestID, status, err := w.store.GrantAccess(
++		w.ctx,
++		target,
++		maxUses,
++		expiresAt,
++		restorable,
++	)
++	if err != nil {
++		w.reportError(L("Could not grant access"), err)
++
++		return
++	}
++
++	if status == state.RequestStatusAwaitingConfirmation {
++		w.confirmRequest(requestID, target, maxUses, expiresAt, restorable)
++
++		return
++	}
++
++	w.succeed()
++}
++
++func (w *GrantDialog) confirmRequest(requestID string, target state.GrantTarget, maxUses int, expiresAt time.Time, restorable bool) {
++	reasons := []string{
++		fmt.Sprintf(L("This grants access to %v for %v"), target.Name, target.Machine),
++	}
++	if maxUses == 0 {
++		reasons = append(reasons, L("This access has no use limit"))
++	} else if maxUses > state.ConfirmationThresholdUses {
++		reasons = append(reasons, L("This access allows more than 10 uses"))
++	}
++	if expiresAt.IsZero() {
++		reasons = append(reasons, L("This access has no expiry"))
++	} else if expiresAt.Sub(time.Now()) > state.ConfirmationThresholdDuration {
++		reasons = append(reasons, L("This access lasts longer than 1 week"))
++	}
++	if restorable {
++		reasons = append(reasons, L("This grant reactivates after a restart"))
++	}
++
++	body := strings.Join(reasons, ". ") + ". " + L("Are you sure you want to grant this access?")
++	dialog := adw.NewAlertDialog(L("Grant Access?"), body)
++	dialog.AddResponse("cancel", L("_Cancel"))
++	dialog.AddResponse("accept", L("_Grant"))
++	dialog.SetResponseAppearance("accept", adw.ResponseSuggestedValue)
++	dialog.SetCloseResponse("cancel")
++
++	var onResponse func(adw.AlertDialog, string)
++	onResponse = func(_ adw.AlertDialog, response string) {
++		if response != "accept" {
++			if err := w.store.DenyRequest(w.ctx, requestID); err != nil {
++				w.reportError(L("Could not cancel the request"), err)
++			}
++
++			return
++		}
++
++		if err := w.store.ConfirmRequest(w.ctx, requestID); err != nil {
++			w.reportError(L("Could not confirm the request"), err)
++
++			return
++		}
++
++		w.succeed()
++	}
++	w.callbacks = append(w.callbacks, &onResponse)
++	dialog.ConnectResponse(&onResponse)
++	dialog.Present(&w.Widget)
++}
++
++func (w *GrantDialog) confirmRevoke(target state.GrantTarget) {
++	dialog := adw.NewAlertDialog(
++		L("Revoke Access?"),
++		fmt.Sprintf(L("This revokes access to %v for %v."), target.Name, target.Machine),
++	)
++	dialog.AddResponse("cancel", L("_Cancel"))
++	dialog.AddResponse("revoke", L("_Revoke"))
++	dialog.SetResponseAppearance("revoke", adw.ResponseDestructiveValue)
++	dialog.SetCloseResponse("cancel")
++
++	var onResponse func(adw.AlertDialog, string)
++	onResponse = func(_ adw.AlertDialog, response string) {
++		if response != "revoke" {
++			return
++		}
++
++		if err := w.store.RevokeAccessFrom(w.ctx, target); err != nil {
++			w.reportError(L("Could not revoke access"), err)
++
++			return
++		}
++
++		w.onNotice(L("Access revoked"))
++		w.populateManageGrants()
++	}
++	w.callbacks = append(w.callbacks, &onResponse)
++	dialog.ConnectResponse(&onResponse)
++	dialog.Present(&w.Widget)
++}
++
++func (w *GrantDialog) succeed() {
++	w.onNotice(L("Access granted"))
++	w.Close()
++}
++
++func (w *GrantDialog) reportError(message string, err error) {
++	w.log.Error(message, "err", err)
++	w.onNotice(message)
++}
++
++func init() {
++	var dialogClassInit gobject.ClassInitFunc = func(tc *gobject.TypeClass, u uintptr) {
++		typeClass := (*gtk.WidgetClass)(unsafe.Pointer(tc))
++		typeClass.SetTemplateFromResource(resources.ResourceGrantDialogUIPath)
++		typeClass.BindTemplateChildFull("grant_dialog_title", false, 0)
++		typeClass.BindTemplateChildFull("header_bar", false, 0)
++		typeClass.BindTemplateChildFull("cancel_button", false, 0)
++		typeClass.BindTemplateChildFull("grant_button", false, 0)
++		typeClass.BindTemplateChildFull("search_button", false, 0)
++		typeClass.BindTemplateChildFull("search_entry", false, 0)
++		typeClass.BindTemplateChildFull("grant_form_group", false, 0)
++		typeClass.BindTemplateChildFull("machine_row", false, 0)
++		typeClass.BindTemplateChildFull("uses_row", false, 0)
++		typeClass.BindTemplateChildFull("expiry_row", false, 0)
++		typeClass.BindTemplateChildFull("restorable_row", false, 0)
++		typeClass.BindTemplateChildFull("manage_grants_group", false, 0)
++		typeClass.BindTemplateChildFull("manage_grants_list", false, 0)
++
++		objClass := (*gobject.ObjectClass)(unsafe.Pointer(tc))
++
++		objClass.OverrideConstructed(func(o *gobject.Object) {
++			parentObjClass := (*gobject.ObjectClass)(unsafe.Pointer(tc.PeekParent()))
++			parentObjClass.GetConstructed()(o)
++
++			var parent adw.Dialog
++			o.Cast(&parent)
++
++			parent.InitTemplate()
++
++			var (
++				title             adw.WindowTitle
++				headerBar         adw.HeaderBar
++				cancelButton      gtk.Button
++				confirmButton     gtk.Button
++				searchButton      gtk.ToggleButton
++				searchEntry       gtk.SearchEntry
++				grantFormGroup    adw.PreferencesGroup
++				machineRow        adw.ComboRow
++				usesRow           adw.SpinRow
++				expiryRow         adw.ComboRow
++				restorableRow     adw.SwitchRow
++				manageGrantsGroup adw.PreferencesGroup
++				manageGrantsList  gtk.ListBox
++			)
++
++			parent.Widget.GetTemplateChild(
++				gTypeGrantDialog,
++				"grant_dialog_title",
++			).Cast(&title)
++			parent.Widget.GetTemplateChild(
++				gTypeGrantDialog,
++				"header_bar",
++			).Cast(&headerBar)
++			parent.Widget.GetTemplateChild(
++				gTypeGrantDialog,
++				"cancel_button",
++			).Cast(&cancelButton)
++			parent.Widget.GetTemplateChild(
++				gTypeGrantDialog,
++				"grant_button",
++			).Cast(&confirmButton)
++			parent.Widget.GetTemplateChild(
++				gTypeGrantDialog,
++				"search_button",
++			).Cast(&searchButton)
++			parent.Widget.GetTemplateChild(
++				gTypeGrantDialog,
++				"search_entry",
++			).Cast(&searchEntry)
++			parent.Widget.GetTemplateChild(
++				gTypeGrantDialog,
++				"grant_form_group",
++			).Cast(&grantFormGroup)
++			parent.Widget.GetTemplateChild(
++				gTypeGrantDialog,
++				"machine_row",
++			).Cast(&machineRow)
++			parent.Widget.GetTemplateChild(
++				gTypeGrantDialog,
++				"uses_row",
++			).Cast(&usesRow)
++			parent.Widget.GetTemplateChild(
++				gTypeGrantDialog,
++				"expiry_row",
++			).Cast(&expiryRow)
++			parent.Widget.GetTemplateChild(
++				gTypeGrantDialog,
++				"restorable_row",
++			).Cast(&restorableRow)
++			parent.Widget.GetTemplateChild(
++				gTypeGrantDialog,
++				"manage_grants_group",
++			).Cast(&manageGrantsGroup)
++			parent.Widget.GetTemplateChild(
++				gTypeGrantDialog,
++				"manage_grants_list",
++			).Cast(&manageGrantsList)
++
++			d := &GrantDialog{
++				Dialog: parent,
++
++				title:             &title,
++				headerBar:         &headerBar,
++				cancelButton:      &cancelButton,
++				confirmButton:     &confirmButton,
++				searchButton:      &searchButton,
++				searchEntry:       &searchEntry,
++				grantFormGroup:    &grantFormGroup,
++				machineRow:        &machineRow,
++				usesRow:           &usesRow,
++				expiryRow:         &expiryRow,
++				restorableRow:     &restorableRow,
++				manageGrantsGroup: &manageGrantsGroup,
++				manageGrantsList:  &manageGrantsList,
++
++				callbacks: []interface{}{},
++			}
++
++			var pinner runtime.Pinner
++			pinner.Pin(d)
++
++			var cleanupCallback glib.DestroyNotify = func(data uintptr) {
++				for _, callback := range d.callbacks {
++					if err := glib.UnrefCallback(callback); err != nil {
++						d.log.Error("Could not unref callback", "err", err)
++					}
++				}
++
++				for _, callback := range d.manageCallbacks {
++					if err := glib.UnrefCallback(callback); err != nil {
++						d.log.Error("Could not unref callback", "err", err)
++					}
++				}
++
++				pinner.Unpin()
++			}
++			o.SetDataFull(dataKeyGoInstance, uintptr(unsafe.Pointer(d)), &cleanupCallback)
++		})
++	}
++
++	var dialogInstanceInit gobject.InstanceInitFunc = func(ti *gobject.TypeInstance, tc *gobject.TypeClass) {}
++
++	var dialogParentQuery gobject.TypeQuery
++	gobject.NewTypeQuery(adw.DialogGLibType(), &dialogParentQuery)
++
++	gTypeGrantDialog = gobject.TypeRegisterStaticSimple(
++		dialogParentQuery.Type,
++		"PhialGrantDialog",
++		dialogParentQuery.ClassSize,
++		&dialogClassInit,
++		dialogParentQuery.InstanceSize,
++		&dialogInstanceInit,
++		0,
++	)
++}
+diff --git a/po/phial.pot b/po/phial.pot
+index 3b3fd28263018423b0aaf04511e0ae6990816aef..a0fe8c80f2f8517053541b940c30410502be8c53 100644
+--- a/po/phial.pot
++++ b/po/phial.pot
+@@ -29,7 +29,7 @@ msgid "New machine"
+ msgstr ""
+ 
+ #: ../assets/resources/preferences-dialog.blp:5
+-#: ../internal/components/secrets.go:123
++#: ../internal/components/secrets.go:130
+ msgid "Preferences"
+ msgstr ""
+ 
+@@ -50,8 +50,10 @@ #: ../assets/resources/create-machine-dialog.blp:15
+ #: ../assets/resources/setup-dialog.blp:18
+ #: ../assets/resources/add-token-dialog.blp:15
+ #: ../assets/resources/install-machine-dialog.blp:15
+-#: ../assets/resources/machine-page.blp:96
+-#: ../internal/components/machine_page.go:193
++#: ../assets/resources/grant-dialog.blp:15
++#: ../internal/components/main_window.go:370
++#: ../internal/components/grant_dialog.go:413
++#: ../internal/components/grant_dialog.go:446
+ msgid "_Cancel"
+ msgstr ""
+ 
+@@ -71,7 +73,7 @@ msgid "Show Error"
+ msgstr ""
+ 
+ #: ../assets/resources/create-machine-dialog.blp:57
+-#: ../assets/resources/machine-page.blp:234
++#: ../assets/resources/machine-page.blp:237
+ msgid "Memory"
+ msgstr ""
+ 
+@@ -190,7 +192,7 @@ msgid "You're Ready"
+ msgstr ""
+ 
+ #: ../assets/resources/setup-dialog.blp:232
+-#: ../internal/components/main_window.go:245
++#: ../internal/components/main_window.go:258
+ msgid "Create your first machine"
+ msgstr ""
+ 
+@@ -216,7 +218,7 @@ msgid "Delivery"
+ msgstr ""
+ 
+ #: ../assets/resources/add-token-dialog.blp:53
+-#: ../internal/components/secrets.go:65
++#: ../internal/components/secrets.go:72
+ msgid "Environment file"
+ msgstr ""
+ 
+@@ -228,86 +230,6 @@ #: ../assets/resources/add-token-dialog.blp:61
+ msgid "_Upstream URL"
+ msgstr ""
+ 
+-#: ../assets/resources/window.blp:7 ../assets/resources/window.blp:25
+-#: ../assets/resources/window.blp:55 ../assets/resources/window.blp:94
+-#: ../assets/resources/window.blp:114 ../assets/resources/window.blp:157
+-#: ../assets/meta/com.pojtinger.felicitas.Phial.desktop.in:4
+-#: ../assets/resources/metainfo.xml.in:7
+-msgid "Phial"
+-msgstr ""
+-
+-#: ../assets/resources/window.blp:31 ../assets/resources/window.blp:61
+-#: ../assets/resources/window.blp:120
+-msgid "Main Menu"
+-msgstr ""
+-
+-#: ../assets/resources/window.blp:38
+-msgid "Starting Phial"
+-msgstr ""
+-
+-#: ../assets/resources/window.blp:39
+-msgid "Connecting to the host service"
+-msgstr ""
+-
+-#: ../assets/resources/window.blp:69
+-msgid "Welcome to Phial"
+-msgstr ""
+-
+-#: ../assets/resources/window.blp:70
+-#: ../assets/meta/com.pojtinger.felicitas.Phial.desktop.in:5
+-#: ../assets/resources/metainfo.xml.in:8
+-msgid "Run development machines safely"
+-msgstr ""
+-
+-#: ../assets/resources/window.blp:75
+-msgid "_Get Started"
+-msgstr ""
+-
+-#: ../assets/resources/window.blp:148 ../assets/resources/window.blp:246
+-#: ../assets/resources/window.blp:255
+-msgid "Grants"
+-msgstr ""
+-
+-#: ../assets/resources/window.blp:172
+-msgid "No Machines"
+-msgstr ""
+-
+-#: ../assets/resources/window.blp:173
+-msgid "Run virtual machines on your desktop"
+-msgstr ""
+-
+-#: ../assets/resources/window.blp:178
+-msgid "_New Machine..."
+-msgstr ""
+-
+-#: ../assets/resources/window.blp:218
+-msgid "Tokens"
+-msgstr ""
+-
+-#: ../assets/resources/window.blp:222
+-msgid "SSH Keys"
+-msgstr ""
+-
+-#: ../assets/resources/window.blp:226
+-msgid "PGP Keys"
+-msgstr ""
+-
+-#: ../assets/resources/window.blp:256
+-msgid "Access that a machine has to a token or key"
+-msgstr ""
+-
+-#: ../assets/resources/window.blp:271
+-msgid "_Preferences"
+-msgstr ""
+-
+-#: ../assets/resources/window.blp:277
+-msgid "_Keyboard Shortcuts"
+-msgstr ""
+-
+-#: ../assets/resources/window.blp:282
+-msgid "_About Phial"
+-msgstr ""
+-
+ #: ../assets/resources/install-machine-dialog.blp:5
+ #: ../assets/resources/install-machine-dialog.blp:21
+ #: ../assets/resources/machine-page.blp:32
+@@ -343,248 +265,320 @@ #: ../internal/components/machine_page.go:197
+ msgid "Stop Machine"
+ msgstr ""
+ 
+-#: ../assets/resources/machine-page.blp:72
++#: ../assets/resources/machine-page.blp:75
+ #: ../internal/components/machine_page.go:196
+-msgid "_Stop"
++msgid "_Stop..."
+ msgstr ""
+ 
+-#: ../assets/resources/machine-page.blp:83
++#: ../assets/resources/machine-page.blp:86
+ #: ../internal/components/machine_page.go:194
+ msgid "Cancel Startup"
+ msgstr ""
+ 
+-#: ../assets/resources/machine-page.blp:108
+-msgid "Cancel Installation"
++#: ../assets/resources/machine-page.blp:99
++#: ../assets/resources/machine-page.blp:124
++#: ../internal/components/machine_page.go:193
++msgid "_Cancel..."
+ msgstr ""
+ 
+-#: ../assets/resources/machine-page.blp:121
+-msgid "_Cancel..."
++#: ../assets/resources/machine-page.blp:111
++msgid "Cancel Installation"
+ msgstr ""
+ 
+-#: ../assets/resources/machine-page.blp:156
+-#: ../assets/resources/machine-page.blp:162
++#: ../assets/resources/machine-page.blp:159
++#: ../assets/resources/machine-page.blp:165
+ msgid "Machine Settings"
+ msgstr ""
+ 
+-#: ../assets/resources/machine-page.blp:170
+-#: ../assets/resources/machine-page.blp:177
++#: ../assets/resources/machine-page.blp:173
++#: ../assets/resources/machine-page.blp:180
+ msgid "Machine Menu"
+ msgstr ""
+ 
+-#: ../assets/resources/machine-page.blp:201
++#: ../assets/resources/machine-page.blp:204
+ msgid "Installation"
+ msgstr ""
+ 
+-#: ../assets/resources/machine-page.blp:205
++#: ../assets/resources/machine-page.blp:208
+ msgid "Overview"
+ msgstr ""
+ 
+-#: ../assets/resources/machine-page.blp:208
++#: ../assets/resources/machine-page.blp:211
+ msgid "State"
+ msgstr ""
+ 
+-#: ../assets/resources/machine-page.blp:216
++#: ../assets/resources/machine-page.blp:219
+ msgid "No Live Usage"
+ msgstr ""
+ 
+-#: ../assets/resources/machine-page.blp:217
++#: ../assets/resources/machine-page.blp:220
+ msgid "Start the machine to see live usage"
+ msgstr ""
+ 
+-#: ../assets/resources/machine-page.blp:225
++#: ../assets/resources/machine-page.blp:228
+ msgid "CPU"
+ msgstr ""
+ 
+-#: ../assets/resources/machine-page.blp:243
++#: ../assets/resources/machine-page.blp:246
+ msgid "Disk"
+ msgstr ""
+ 
+-#: ../assets/resources/machine-page.blp:252
++#: ../assets/resources/machine-page.blp:255
+ msgid "Network"
+ msgstr ""
+ 
+-#: ../assets/resources/machine-page.blp:261
++#: ../assets/resources/machine-page.blp:264
+ msgid "Graphics"
+ msgstr ""
+ 
+-#: ../assets/resources/machine-page.blp:271
++#: ../assets/resources/machine-page.blp:274
+ msgid "Access"
+ msgstr ""
+ 
+-#: ../assets/resources/machine-page.blp:274
++#: ../assets/resources/machine-page.blp:277
+ msgid "Guest Applications"
+ msgstr ""
+ 
+-#: ../assets/resources/machine-page.blp:284
++#: ../assets/resources/machine-page.blp:287
+ msgid "Remote Desktop"
+ msgstr ""
+ 
+-#: ../assets/resources/machine-page.blp:294
++#: ../assets/resources/machine-page.blp:297
+ msgid "Serial Console"
+ msgstr ""
+ 
+-#: ../assets/resources/machine-page.blp:304
++#: ../assets/resources/machine-page.blp:307
+ msgid "SSH"
+ msgstr ""
+ 
+-#: ../assets/resources/machine-page.blp:315
++#: ../assets/resources/machine-page.blp:318
+ msgid "Shared Folders"
+ msgstr ""
+ 
+-#: ../assets/resources/machine-page.blp:318
++#: ../assets/resources/machine-page.blp:321
+ msgid "No Shared Folders"
+ msgstr ""
+ 
+-#: ../assets/resources/machine-page.blp:323
++#: ../assets/resources/machine-page.blp:326
+ msgid "_Share a Folder..."
+ msgstr ""
+ 
+-#: ../assets/resources/machine-page.blp:331
++#: ../assets/resources/machine-page.blp:334
+ msgid "USB Devices"
+ msgstr ""
+ 
+-#: ../assets/resources/machine-page.blp:334
++#: ../assets/resources/machine-page.blp:337
+ msgid "No USB Devices"
+ msgstr ""
+ 
+-#: ../assets/resources/machine-page.blp:339
++#: ../assets/resources/machine-page.blp:342
+ msgid "_Add USB Device..."
+ msgstr ""
+ 
+-#: ../assets/resources/machine-page.blp:347
++#: ../assets/resources/machine-page.blp:350
+ msgid "USB Hubs"
+ msgstr ""
+ 
+-#: ../assets/resources/machine-page.blp:350
++#: ../assets/resources/machine-page.blp:353
+ msgid "No USB Hubs"
+ msgstr ""
+ 
+-#: ../assets/resources/machine-page.blp:355
++#: ../assets/resources/machine-page.blp:358
+ msgid "_Add USB Hub..."
+ msgstr ""
+ 
+-#: ../assets/resources/machine-page.blp:363
++#: ../assets/resources/machine-page.blp:366
+ #: ../internal/components/setup_dialog.go:401
+ msgid "Storage"
+ msgstr ""
+ 
+-#: ../assets/resources/machine-page.blp:366
++#: ../assets/resources/machine-page.blp:369
+ msgid "Disk Image"
+ msgstr ""
+ 
+-#: ../assets/resources/machine-page.blp:376
+-#: ../assets/resources/machine-page.blp:383
++#: ../assets/resources/machine-page.blp:379
++#: ../assets/resources/machine-page.blp:386
+ msgid "Open Containing Folder"
+ msgstr ""
+ 
+-#: ../assets/resources/machine-page.blp:397
++#: ../assets/resources/machine-page.blp:400
+ msgid "_Logs"
+ msgstr ""
+ 
+-#: ../assets/resources/machine-page.blp:402
++#: ../assets/resources/machine-page.blp:405
+ msgid "_Reprovision Guest Agent"
+ msgstr ""
+ 
+-#: ../assets/resources/machine-page.blp:407
++#: ../assets/resources/machine-page.blp:410
+ msgid "_Restart"
+ msgstr ""
+ 
+-#: ../assets/resources/machine-page.blp:412
++#: ../assets/resources/machine-page.blp:415
+ msgid "_Delete Machine..."
+ msgstr ""
+ 
+-#. TRANSLATORS: Replace "translator-credits" with your name/username, and optionally an email or URL.
+-#: ../internal/components/application.go:91
+-msgid "translator-credits"
++#: ../assets/resources/window.blp:7 ../assets/resources/window.blp:25
++#: ../assets/resources/window.blp:55 ../assets/resources/window.blp:94
++#: ../assets/resources/window.blp:114 ../assets/resources/window.blp:157
++#: ../assets/meta/com.pojtinger.felicitas.Phial.desktop.in:4
++#: ../assets/resources/metainfo.xml.in:7
++msgid "Phial"
+ msgstr ""
+ 
+-#: ../internal/components/machines_preferences.go:98
+-#: ../internal/components/setup_dialog.go:247
+-msgid "Choose a Folder for Machines"
++#: ../assets/resources/window.blp:31 ../assets/resources/window.blp:61
++#: ../assets/resources/window.blp:120
++msgid "Main Menu"
+ msgstr ""
+ 
+-#: ../internal/components/setup_dialog.go:399
+-msgid "Welcome"
++#: ../assets/resources/window.blp:38
++msgid "Starting Phial"
+ msgstr ""
+ 
+-#: ../internal/components/setup_dialog.go:403
+-msgid "Host Access"
++#: ../assets/resources/window.blp:39
++msgid "Connecting to the host service"
+ msgstr ""
+ 
+-#: ../internal/components/setup_dialog.go:405
+-msgid "Host Service"
++#: ../assets/resources/window.blp:69
++msgid "Welcome to Phial"
+ msgstr ""
+ 
+-#: ../internal/components/setup_dialog.go:407
+-msgid "System Setup"
++#: ../assets/resources/window.blp:70
++#: ../assets/meta/com.pojtinger.felicitas.Phial.desktop.in:5
++#: ../assets/resources/metainfo.xml.in:8
++msgid "Run development machines safely"
+ msgstr ""
+ 
+-#: ../internal/components/setup_dialog.go:411
+-msgid "Done"
++#: ../assets/resources/window.blp:75
++msgid "_Get Started"
+ msgstr ""
+ 
+-#: ../internal/components/create_machine_dialog.go:217
+-msgid "No more memory available"
++#: ../assets/resources/window.blp:148 ../assets/resources/window.blp:246
++#: ../assets/resources/window.blp:255
++msgid "Grants"
+ msgstr ""
+ 
+-#: ../internal/components/create_machine_dialog.go:221
+-msgid "No more storage available"
++#: ../assets/resources/window.blp:172
++msgid "No Machines"
+ msgstr ""
+ 
+-#: ../internal/components/secrets.go:67
+-msgid "Proxy, %v"
++#: ../assets/resources/window.blp:173
++msgid "Run virtual machines on your desktop"
++msgstr ""
++
++#: ../assets/resources/window.blp:178
++msgid "_New Machine..."
++msgstr ""
++
++#: ../assets/resources/window.blp:218
++msgid "Tokens"
++msgstr ""
++
++#: ../assets/resources/window.blp:222
++msgid "SSH Keys"
++msgstr ""
++
++#: ../assets/resources/window.blp:226
++msgid "PGP Keys"
++msgstr ""
++
++#: ../assets/resources/window.blp:256
++msgid "Access that a machine has to a token or key"
++msgstr ""
++
++#: ../assets/resources/window.blp:271
++msgid "_Preferences"
++msgstr ""
++
++#: ../assets/resources/window.blp:277
++msgid "_Keyboard Shortcuts"
++msgstr ""
++
++#: ../assets/resources/window.blp:282
++msgid "_About Phial"
++msgstr ""
++
++#: ../assets/resources/grant-dialog.blp:5
++#: ../assets/resources/grant-dialog.blp:29
++#: ../internal/components/secrets.go:199
++#: ../internal/components/grant_dialog.go:147
++#: ../internal/components/grant_dialog.go:148
++msgid "Grant Access"
++msgstr ""
++
++#: ../assets/resources/grant-dialog.blp:25
++msgid "Search Machines"
++msgstr ""
++
++#: ../assets/resources/grant-dialog.blp:34
++#: ../internal/components/grant_dialog.go:155
++#: ../internal/components/grant_dialog.go:414
++msgid "_Grant"
++msgstr ""
++
++#: ../assets/resources/grant-dialog.blp:47
++msgid "Search machines"
++msgstr ""
++
++#: ../assets/resources/grant-dialog.blp:56
++msgid "_Machine"
++msgstr ""
++
++#: ../assets/resources/grant-dialog.blp:61
++msgid "_Use Limit"
+ msgstr ""
+ 
+-#: ../internal/components/secrets.go:71
+-msgid "granted to %v"
++#: ../assets/resources/grant-dialog.blp:63
++msgid "0 means unlimited uses"
+ msgstr ""
+ 
+-#: ../internal/components/secrets.go:77
+-msgid "No Tokens"
++#: ../assets/resources/grant-dialog.blp:76
++msgid "_Expiry"
+ msgstr ""
+ 
+-#: ../internal/components/secrets.go:79
+-msgid "_Add Token..."
++#: ../assets/resources/grant-dialog.blp:82
++msgid "_Restore on Restart"
+ msgstr ""
+ 
+-#: ../internal/components/secrets.go:91 ../internal/components/secrets.go:110
+-msgid "linked to %v"
++#: ../assets/resources/grant-dialog.blp:84
++msgid "Reactivate the grant after the machine restarts"
+ msgstr ""
+ 
+-#: ../internal/components/secrets.go:97
+-msgid "No SSH Keys"
++#. TRANSLATORS: Replace "translator-credits" with your name/username, and optionally an email or URL.
++#: ../internal/components/application.go:91
++msgid "translator-credits"
+ msgstr ""
+ 
+-#: ../internal/components/secrets.go:116
+-msgid "No PGP Keys"
++#: ../internal/components/machines_preferences.go:98
++#: ../internal/components/setup_dialog.go:247
++msgid "Choose a Folder for Machines"
+ msgstr ""
+ 
+-#: ../internal/components/secrets.go:122
+-msgid "Manage SSH and PGP keys, and optionally tokens, in"
++#: ../internal/components/setup_dialog.go:399
++msgid "Welcome"
+ msgstr ""
+ 
+-#: ../internal/components/secrets.go:122
+-msgid "Passwords and Keys"
++#: ../internal/components/setup_dialog.go:403
++msgid "Host Access"
+ msgstr ""
+ 
+-#: ../internal/components/secrets.go:123
+-msgid "If expected keys are missing, check"
++#: ../internal/components/setup_dialog.go:405
++msgid "Host Service"
+ msgstr ""
+ 
+-#: ../internal/components/secrets.go:185
+-msgid "Grant Access"
++#: ../internal/components/setup_dialog.go:407
++msgid "System Setup"
+ msgstr ""
+ 
+-#: ../internal/components/secrets.go:186
+-msgid "Token Menu"
++#: ../internal/components/setup_dialog.go:411
++msgid "Done"
+ msgstr ""
+ 
+-#: ../internal/components/secrets.go:188
+-msgid "Link a Key"
++#: ../internal/components/create_machine_dialog.go:217
++msgid "No more memory available"
+ msgstr ""
+ 
+-#: ../internal/components/secrets.go:190
+-msgid "Unlink the Key"
++#: ../internal/components/create_machine_dialog.go:221
++msgid "No more storage available"
+ msgstr ""
+ 
+ #: ../internal/components/secrets_preferences.go:76
+@@ -635,26 +629,6 @@ msgstr ""
+ 
+ #: ../internal/components/install_machine_dialog.go:57
+ msgid "AlmaLinux"
+-msgstr ""
+-
+-#: ../internal/components/main_window.go:243
+-msgid "Get Started"
+-msgstr ""
+-
+-#: ../internal/components/main_window.go:349
+-msgid "Cancel the Installation?"
+-msgstr ""
+-
+-#: ../internal/components/main_window.go:350
+-msgid "This stops the installer and removes the partial disk."
+-msgstr ""
+-
+-#: ../internal/components/main_window.go:352
+-msgid "_Keep Installing"
+-msgstr ""
+-
+-#: ../internal/components/main_window.go:353
+-msgid "_Cancel Installation"
+ msgstr ""
+ 
+ #: ../internal/components/machine_page.go:204
+@@ -844,6 +818,217 @@ msgstr ""
+ 
+ #: ../internal/components/machine_page.go:504
+ msgid "Finishing the installation"
++msgstr ""
++
++#: ../internal/components/main_window.go:256
++msgid "Get Started"
++msgstr ""
++
++#: ../internal/components/main_window.go:359
++msgid "Stop Machine?"
++msgstr ""
++
++#: ../internal/components/main_window.go:360
++msgid "This stops the machine."
++msgstr ""
++
++#: ../internal/components/main_window.go:361
++msgid "_Stop"
++msgstr ""
++
++#: ../internal/components/main_window.go:364
++msgid "Cancel Startup?"
++msgstr ""
++
++#: ../internal/components/main_window.go:365
++msgid "This stops the machine before startup finishes."
++msgstr ""
++
++#: ../internal/components/main_window.go:366
++msgid "_Cancel Startup"
++msgstr ""
++
++#: ../internal/components/main_window.go:392
++msgid "Cancel the Installation?"
++msgstr ""
++
++#: ../internal/components/main_window.go:393
++msgid "This stops the installer and removes the partial disk."
++msgstr ""
++
++#: ../internal/components/main_window.go:395
++msgid "_Keep Installing"
++msgstr ""
++
++#: ../internal/components/main_window.go:396
++msgid "_Cancel Installation"
++msgstr ""
++
++#: ../internal/components/secrets.go:74
++msgid "Proxy, %v"
++msgstr ""
++
++#: ../internal/components/secrets.go:78 ../internal/components/secrets.go:98
++#: ../internal/components/secrets.go:117
++msgid "granted to %v"
++msgstr ""
++
++#: ../internal/components/secrets.go:84
++msgid "No Tokens"
++msgstr ""
++
++#: ../internal/components/secrets.go:86
++msgid "_Add Token..."
++msgstr ""
++
++#: ../internal/components/secrets.go:104
++msgid "No SSH Keys"
++msgstr ""
++
++#: ../internal/components/secrets.go:123
++msgid "No PGP Keys"
++msgstr ""
++
++#: ../internal/components/secrets.go:129
++msgid "Manage SSH and PGP keys, and optionally tokens, in"
++msgstr ""
++
++#: ../internal/components/secrets.go:129
++msgid "Passwords and Keys"
++msgstr ""
++
++#: ../internal/components/secrets.go:130
++msgid "If expected keys are missing, check"
++msgstr ""
++
++#: ../internal/components/secrets.go:208
++#: ../internal/components/grant_dialog.go:251
++#: ../internal/components/grant_dialog.go:252
++msgid "Manage Grants"
++msgstr ""
++
++#: ../internal/components/secrets.go:218
++msgid "Token Menu"
++msgstr ""
++
++#: ../internal/components/grant_dialog.go:132
++msgid "15 minutes"
++msgstr ""
++
++#: ../internal/components/grant_dialog.go:133
++msgid "1 hour"
++msgstr ""
++
++#: ../internal/components/grant_dialog.go:134
++msgid "4 hours"
++msgstr ""
++
++#: ../internal/components/grant_dialog.go:135
++msgid "1 day"
++msgstr ""
++
++#: ../internal/components/grant_dialog.go:136
++msgid "1 week"
++msgstr ""
++
++#: ../internal/components/grant_dialog.go:137
++msgid "30 days"
++msgstr ""
++
++#: ../internal/components/grant_dialog.go:138
++msgid "No expiry"
++msgstr ""
++
++#: ../internal/components/grant_dialog.go:203
++msgid "Create a machine first"
++msgstr ""
++
++#: ../internal/components/grant_dialog.go:205
++msgid "Install a machine first"
++msgstr ""
++
++#: ../internal/components/grant_dialog.go:207
++msgid "Access is already granted to every machine"
++msgstr ""
++
++#: ../internal/components/grant_dialog.go:289
++msgid "No Active Grants"
++msgstr ""
++
++#: ../internal/components/grant_dialog.go:291
++msgid "No Matching Grants"
++msgstr ""
++
++#: ../internal/components/grant_dialog.go:309
++msgid "Revoke Access"
++msgstr ""
++
++#: ../internal/components/grant_dialog.go:379
++msgid "Could not grant access"
++msgstr ""
++
++#: ../internal/components/grant_dialog.go:395
++msgid "This grants access to %v for %v"
++msgstr ""
++
++#: ../internal/components/grant_dialog.go:398
++msgid "This access has no use limit"
++msgstr ""
++
++#: ../internal/components/grant_dialog.go:400
++msgid "This access allows more than 10 uses"
++msgstr ""
++
++#: ../internal/components/grant_dialog.go:403
++msgid "This access has no expiry"
++msgstr ""
++
++#: ../internal/components/grant_dialog.go:405
++msgid "This access lasts longer than 1 week"
++msgstr ""
++
++#: ../internal/components/grant_dialog.go:408
++msgid "This grant reactivates after a restart"
++msgstr ""
++
++#: ../internal/components/grant_dialog.go:411
++msgid "Are you sure you want to grant this access?"
++msgstr ""
++
++#: ../internal/components/grant_dialog.go:412
++msgid "Grant Access?"
++msgstr ""
++
++#: ../internal/components/grant_dialog.go:422
++msgid "Could not cancel the request"
++msgstr ""
++
++#: ../internal/components/grant_dialog.go:429
++msgid "Could not confirm the request"
++msgstr ""
++
++#: ../internal/components/grant_dialog.go:443
++msgid "Revoke Access?"
++msgstr ""
++
++#: ../internal/components/grant_dialog.go:444
++msgid "This revokes access to %v for %v."
++msgstr ""
++
++#: ../internal/components/grant_dialog.go:447
++msgid "_Revoke"
++msgstr ""
++
++#: ../internal/components/grant_dialog.go:458
++msgid "Could not revoke access"
++msgstr ""
++
++#: ../internal/components/grant_dialog.go:463
++msgid "Access revoked"
++msgstr ""
++
++#: ../internal/components/grant_dialog.go:472
++msgid "Access granted"
+ msgstr ""
+ 
+ #. TRANSLATORS: Search terms to find this application.
+
