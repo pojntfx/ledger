@@ -1,0 +1,569 @@
+From dabe1335ccbfbe239fc121e13197b71ae3996472 Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Sun, 29 Nov 2026 14:48:07 +0100
+Subject: [PATCH] feat: Add targeted grant and revocation operations
+---
+diff --git a/go.mod b/go.mod
+index 5baa7e00e60ead8beb0b98231e2a1f478af0fc5c..003b476434aa54b32230e6fd67d3b094d1296704 100644
+--- a/go.mod
++++ b/go.mod
+@@ -1,6 +1,6 @@
+ module codeberg.org/pojntfx/phial
+ 
+-go 1.26.0
++go 1.27.0
+ 
+ tool github.com/dennwc/flatpak-go-mod
+ 
+diff --git a/pkg/state/machine.go b/pkg/state/machine.go
+index ccdffa56416f02fa55d15d473144932a8cf3fa64..ddc717d86dd5dd6e8e62abb7018180960bfe0fcd 100644
+--- a/pkg/state/machine.go
++++ b/pkg/state/machine.go
+@@ -54,6 +54,28 @@ 	InstallProgress InstallProgress
+ 	Usage           MachineUsage
+ }
+ 
++func (m MachineInfo) Installed() bool {
++	switch m.Status {
++	case MachineStatusStopped, MachineStatusStarting, MachineStatusRunning, MachineStatusStopping, MachineStatusRestarting, MachineStatusUpdatingAgent:
++		return true
++	default:
++		return false
++	}
++}
++
++func (m MachineInfo) Active() bool {
++	switch m.Status {
++	case MachineStatusStarting, MachineStatusRunning, MachineStatusRestarting, MachineStatusUpdatingAgent:
++		return true
++	default:
++		return false
++	}
++}
++
++func (m MachineInfo) Linkable() bool {
++	return m.Installed()
++}
++
+ type Machine struct {
+ 	resume machineState
+ 
+diff --git a/pkg/state/machine_test.go b/pkg/state/machine_test.go
+index 34a85b11b092f762634a35e0b04aa88f25aa458c..1735a42e543fd7e3858350329de822912cc3b801 100644
+--- a/pkg/state/machine_test.go
++++ b/pkg/state/machine_test.go
+@@ -62,6 +62,35 @@ 	require.Equal(t, MachineStatusInstalling, status)
+ 	require.Equal(t, InstallStepDownloading, step)
+ }
+ 
++func TestMachineInfoInstalledActiveAndLinkable(t *testing.T) {
++	var machineInfoTests = []struct {
++		name      string
++		status    MachineStatus
++		installed bool
++		active    bool
++	}{
++		{name: "not installed", status: MachineStatusNotInstalled},
++		{name: "installing", status: MachineStatusInstalling},
++		{name: "install failed", status: MachineStatusInstallFailed},
++		{name: "stopped", status: MachineStatusStopped, installed: true},
++		{name: "starting", status: MachineStatusStarting, installed: true, active: true},
++		{name: "running", status: MachineStatusRunning, installed: true, active: true},
++		{name: "stopping", status: MachineStatusStopping, installed: true},
++		{name: "restarting", status: MachineStatusRestarting, installed: true, active: true},
++		{name: "updating agent", status: MachineStatusUpdatingAgent, installed: true, active: true},
++	}
++
++	for _, tt := range machineInfoTests {
++		t.Run(tt.name, func(t *testing.T) {
++			m := MachineInfo{Status: tt.status}
++
++			require.Equal(t, tt.installed, m.Installed())
++			require.Equal(t, tt.installed, m.Linkable())
++			require.Equal(t, tt.active, m.Active())
++		})
++	}
++}
++
+ func TestMachineInstalledAndActive(t *testing.T) {
+ 	var machineInstalledAndActiveTests = []struct {
+ 		name      string
+diff --git a/pkg/state/secrets.go b/pkg/state/secrets.go
+index e4a158e76c06b44593d8f1b845f1a6329b2917fa..22be4aa3f5e9fd64cd5326e1eea3ae1526e2632a 100644
+--- a/pkg/state/secrets.go
++++ b/pkg/state/secrets.go
+@@ -14,30 +14,35 @@ 	SecretModeEnvironment SecretMode = "environment"
+ 	SecretModeProxy       SecretMode = "proxy"
+ )
+ 
++type GrantKind string
++
++const (
++	GrantKindToken  GrantKind = "token"
++	GrantKindSSHKey GrantKind = "ssh-key"
++	GrantKindPGPKey GrantKind = "pgp-key"
++)
++
++type GrantTarget struct {
++	Kind    GrantKind
++	Name    string
++	Machine string
++}
++
+ type Secret struct {
+ 	Name     string
+ 	Mode     SecretMode
+ 	Upstream string
+-
+-	// TODO: Remove this mock once grants reference secrets.
+-	GrantedTo []string
+ }
+ 
+ type SSHKey struct {
+ 	Comment     string
+ 	Fingerprint string
+ 	Type        string
+-
+-	// TODO: Remove this mock once grants reference SSH keys.
+-	LinkedTo []string
+ }
+ 
+ type PGPKey struct {
+ 	UID         string
+ 	Fingerprint string
+-
+-	// TODO: Remove this mock once grants reference PGP keys.
+-	LinkedTo []string
+ }
+ 
+ // TODO: Remove this mock once actual implementation exists
+@@ -59,9 +64,8 @@ // TODO: Remove this mock once actual implementation exists
+ func (s *Store) seedSecrets() {
+ 	s.secrets = []Secret{
+ 		{
+-			Name:      "e2e_host_test",
+-			Mode:      SecretModeEnvironment,
+-			GrantedTo: []string{"test-vm"},
++			Name: "e2e_host_test",
++			Mode: SecretModeEnvironment,
+ 		},
+ 		{
+ 			Name:     "stripe-api",
+@@ -75,7 +79,6 @@ 		{
+ 			Comment:     "felicitas@pojntfx",
+ 			Fingerprint: "SHA256:57d8a2b4c6d8e0f1a3c5e7",
+ 			Type:        "ssh-ed25519",
+-			LinkedTo:    []string{"test-vm"},
+ 		},
+ 		{
+ 			Comment:     "phial@host",
+@@ -88,7 +91,6 @@ 	s.pgpKeys = []PGPKey{
+ 		{
+ 			UID:         "Felicitas Pojtinger <felicitas@pojtinger.com>",
+ 			Fingerprint: "6D7E8F9012345678",
+-			LinkedTo:    []string{"test-vm"},
+ 		},
+ 		{
+ 			UID:         "Phial Test Key <phial@example.org>",
+diff --git a/pkg/state/store.go b/pkg/state/store.go
+index 821d2fe7938fbaabc434c907faca31505833ae7d..f338bac582167113797071073707434a425a3cea 100644
+--- a/pkg/state/store.go
++++ b/pkg/state/store.go
+@@ -7,6 +7,7 @@ 	"log/slog"
+ 	"slices"
+ 	"sync"
+ 	"time"
++	"uuid"
+ )
+ 
+ type StoreHooks struct {
+@@ -85,6 +86,9 @@ 	machines map[string]*machineEntry
+ 	grants   map[string]*Grant
+ 	requests map[string]*Request
+ 
++	requestTargets map[string]GrantTarget
++	grantTargets   map[string]GrantTarget
++
+ 	secrets []Secret
+ 	sshKeys []SSHKey
+ 	pgpKeys []PGPKey
+@@ -114,6 +118,9 @@
+ 		machines: map[string]*machineEntry{},
+ 		grants:   map[string]*Grant{},
+ 		requests: map[string]*Request{},
++
++		requestTargets: map[string]GrantTarget{},
++		grantTargets:   map[string]GrantTarget{},
+ 
+ 		machineStatuses:     map[string]MachineStatus{},
+ 		machineInstallSteps: map[string]InstallStep{},
+@@ -623,6 +630,10 @@ func (s *Store) AddRequest(ctx context.Context, id string, maxUses int, expiresAt time.Time, persistent bool, deadline time.Time) error {
+ 	s.mu.Lock()
+ 	defer s.mu.Unlock()
+ 
++	return s.addRequest(ctx, id, GrantTarget{}, maxUses, expiresAt, persistent, deadline)
++}
++
++func (s *Store) addRequest(ctx context.Context, id string, target GrantTarget, maxUses int, expiresAt time.Time, persistent bool, deadline time.Time) error {
+ 	if _, ok := s.requests[id]; ok {
+ 		return ErrCouldNotAddRequest
+ 	}
+@@ -636,17 +647,58 @@ 				return err
+ 			}
+ 
+ 			if status == RequestStatusApproved {
+-				return s.addGrant(ctx, id, maxUses, expiresAt, persistent)
++				return s.addGrant(ctx, id, target, maxUses, expiresAt, persistent)
+ 			}
+ 
+ 			return nil
+ 		},
+ 	}, maxUses, expiresAt, persistent, deadline)
+ 	s.requests[id] = r
++	s.requestTargets[id] = target
+ 
+ 	return r.FlushStatus(ctx)
+ }
+ 
++func (s *Store) GrantAccess(ctx context.Context, target GrantTarget, maxUses int, expiresAt time.Time, persistent bool) (requestID string, status RequestStatus, err error) {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++
++	if target.Name == "" || target.Machine == "" {
++		return "", "", ErrCouldNotAddGrant
++	}
++
++	switch target.Kind {
++	case GrantKindToken, GrantKindSSHKey, GrantKindPGPKey:
++	default:
++		return "", "", ErrCouldNotAddGrant
++	}
++
++	if _, ok := s.machines[target.Machine]; !ok {
++		return "", "", ErrCouldNotAddGrant
++	}
++
++	machine := MachineInfo{Status: s.machineStatuses[target.Machine]}
++	if !machine.Linkable() {
++		return "", "", ErrCouldNotAddGrant
++	}
++
++	for id, grantTarget := range s.grantTargets {
++		if grantTarget == target && s.grantStatuses[id] == GrantStatusActive {
++			return "", "", ErrCouldNotAddGrant
++		}
++	}
++
++	requestID = uuid.New().String()
++
++	if err := s.addRequest(ctx, requestID, target, maxUses, expiresAt, persistent, time.Time{}); err != nil {
++		return "", "", err
++	}
++
++	err = s.requests[requestID].Approve(ctx)
++
++	return requestID, s.requestStatuses[requestID], err
++}
++
+ func (s *Store) ApproveRequest(ctx context.Context, id string) error {
+ 	s.mu.Lock()
+ 	defer s.mu.Unlock()
+@@ -707,6 +759,62 @@
+ 	return g.Revoke(ctx)
+ }
+ 
++func (s *Store) ActiveGrantTargets(kind GrantKind, name string) []string {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++
++	uniqueMachines := map[string]struct{}{}
++	for id, target := range s.grantTargets {
++		if target.Kind == kind && target.Name == name && s.grantStatuses[id] == GrantStatusActive {
++			uniqueMachines[target.Machine] = struct{}{}
++		}
++	}
++
++	machines := make([]string, 0, len(uniqueMachines))
++	for machine := range uniqueMachines {
++		machines = append(machines, machine)
++	}
++
++	slices.Sort(machines)
++
++	return machines
++}
++
++func (s *Store) RevokeAccess(ctx context.Context, kind GrantKind, name string) (int, error) {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++
++	revoked := 0
++	for id, target := range s.grantTargets {
++		if target.Kind != kind || target.Name != name || s.grantStatuses[id] != GrantStatusActive {
++			continue
++		}
++
++		if err := s.grants[id].Revoke(ctx); err != nil {
++			return revoked, err
++		}
++
++		revoked++
++	}
++
++	return revoked, nil
++}
++
++func (s *Store) RevokeAccessFrom(ctx context.Context, target GrantTarget) error {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++
++	for id, grantTarget := range s.grantTargets {
++		if grantTarget != target || s.grantStatuses[id] != GrantStatusActive {
++			continue
++		}
++
++		return s.grants[id].Revoke(ctx)
++	}
++
++	return ErrCouldNotFindGrant
++}
++
+ func (s *Store) RestoreGrant(ctx context.Context, id string) error {
+ 	s.mu.Lock()
+ 	defer s.mu.Unlock()
+@@ -761,6 +869,7 @@ 	defer s.mu.Unlock()
+ 
+ 	delete(s.grants, id)
+ 	delete(s.grantStatuses, id)
++	delete(s.grantTargets, id)
+ }
+ 
+ func (s *Store) machine(id string) (*Machine, error) {
+@@ -790,7 +899,7 @@
+ 	return g, nil
+ }
+ 
+-func (s *Store) addGrant(ctx context.Context, id string, maxUses int, expiresAt time.Time, persistent bool) error {
++func (s *Store) addGrant(ctx context.Context, id string, target GrantTarget, maxUses int, expiresAt time.Time, persistent bool) error {
+ 	if _, ok := s.grants[id]; ok {
+ 		return ErrCouldNotAddGrant
+ 	}
+@@ -803,6 +912,7 @@ 			return s.onChange(ctx)
+ 		},
+ 	}, maxUses, expiresAt, persistent)
+ 	s.grants[id] = g
++	s.grantTargets[id] = target
+ 
+ 	return g.FlushStatus(ctx)
+ }
+diff --git a/pkg/state/store_test.go b/pkg/state/store_test.go
+index 1cb563af1437bee8d5f677a979ddb7d9f4858766..1dde18f05e2dfdea702b01001528d4ab982a9a24 100644
+--- a/pkg/state/store_test.go
++++ b/pkg/state/store_test.go
+@@ -25,6 +25,15 @@
+ 	return s
+ }
+ 
++func addInstalledTestingMachine(t *testing.T, s *Store, name string) {
++	require.NoError(t, s.AddMachine(t.Context(), MachineConfig{Name: name}))
++	require.NoError(t, s.Install(t.Context(), name))
++
++	for range InstallSteps {
++		require.NoError(t, s.InstallNext(t.Context(), name))
++	}
++}
++
+ func TestStoreSeedsConnectingHost(t *testing.T) {
+ 	s := newTestingStore(t, func(_ context.Context) (bool, error) { return false, nil })
+ 
+@@ -282,7 +291,7 @@ 				s := newTestingStore(t, func(_ context.Context) (bool, error) { return false, nil })
+ 
+ 				expiresAt := time.Now().Add(time.Minute)
+ 
+-				require.NoError(t, s.addGrant(t.Context(), "g1", 1, expiresAt, false))
++				require.NoError(t, s.addGrant(t.Context(), "g1", GrantTarget{}, 1, expiresAt, false))
+ 
+ 				time.Sleep(expiresAt.Sub(time.Now()) + storeTickInterval*2)
+ 
+@@ -301,8 +310,8 @@ 				s := newTestingStore(t, func(_ context.Context) (bool, error) { return false, nil })
+ 
+ 				expiresAt := time.Now().Add(time.Minute)
+ 
+-				require.NoError(t, s.addGrant(t.Context(), "g1", 1, time.Time{}, false))
+-				require.NoError(t, s.addGrant(t.Context(), "g2", 1, expiresAt, true))
++				require.NoError(t, s.addGrant(t.Context(), "g1", GrantTarget{}, 1, time.Time{}, false))
++				require.NoError(t, s.addGrant(t.Context(), "g2", GrantTarget{}, 1, expiresAt, true))
+ 				require.NoError(t, s.RevokeGrant(t.Context(), "g2"))
+ 
+ 				time.Sleep(expiresAt.Sub(time.Now()) + storeTickInterval*2)
+@@ -376,7 +385,8 @@
+ func TestStoreRemoveGrant(t *testing.T) {
+ 	s := newTestingStore(t, func(_ context.Context) (bool, error) { return false, nil })
+ 
+-	require.NoError(t, s.addGrant(t.Context(), "g1", 1, time.Time{}, false))
++	target := GrantTarget{Kind: GrantKindToken, Name: "token", Machine: "m1"}
++	require.NoError(t, s.addGrant(t.Context(), "g1", target, 1, time.Time{}, false))
+ 
+ 	s.RemoveGrant("g1")
+ 
+@@ -384,6 +394,9 @@ 	_, ok := s.grants["g1"]
+ 	require.False(t, ok)
+ 
+ 	_, ok = s.grantStatuses["g1"]
++	require.False(t, ok)
++
++	_, ok = s.grantTargets["g1"]
+ 	require.False(t, ok)
+ }
+ 
+@@ -410,6 +423,147 @@
+ 	require.NoError(t, s.AddRequest(t.Context(), "r1", 1, time.Time{}, false, time.Time{}))
+ 	require.ErrorIs(t, s.AddRequest(t.Context(), "r1", 1, time.Time{}, false, time.Time{}), ErrCouldNotAddRequest)
+ 
+-	require.NoError(t, s.addGrant(t.Context(), "g1", 1, time.Time{}, false))
+-	require.ErrorIs(t, s.addGrant(t.Context(), "g1", 1, time.Time{}, false), ErrCouldNotAddGrant)
++	require.NoError(t, s.addGrant(t.Context(), "g1", GrantTarget{}, 1, time.Time{}, false))
++	require.ErrorIs(t, s.addGrant(t.Context(), "g1", GrantTarget{}, 1, time.Time{}, false), ErrCouldNotAddGrant)
++}
++
++func TestStoreGrantAccessLowRisk(t *testing.T) {
++	s := newTestingStore(t, func(_ context.Context) (bool, error) { return false, nil })
++	addInstalledTestingMachine(t, s, "m1")
++
++	target := GrantTarget{Kind: GrantKindToken, Name: "token", Machine: "m1"}
++	id, status, err := s.GrantAccess(t.Context(), target, 1, time.Now().Add(time.Hour), false)
++	require.NoError(t, err)
++	require.Equal(t, RequestStatusApproved, status)
++	require.NotEmpty(t, id)
++	require.Equal(t, target, s.requestTargets[id])
++	require.Equal(t, target, s.grantTargets[id])
++	require.Equal(t, GrantStatusActive, s.grantStatuses[id])
++	require.Equal(t, []string{"m1"}, s.ActiveGrantTargets(GrantKindToken, "token"))
++}
++
++func TestStoreGrantAccessRequiresConfirmation(t *testing.T) {
++	s := newTestingStore(t, func(_ context.Context) (bool, error) { return false, nil })
++	addInstalledTestingMachine(t, s, "m1")
++
++	target := GrantTarget{Kind: GrantKindSSHKey, Name: "key", Machine: "m1"}
++	id, status, err := s.GrantAccess(t.Context(), target, 0, time.Now().Add(time.Hour), false)
++	require.NoError(t, err)
++	require.Equal(t, RequestStatusAwaitingConfirmation, status)
++	require.Equal(t, target, s.requestTargets[id])
++
++	_, ok := s.grants[id]
++	require.False(t, ok)
++	require.Empty(t, s.ActiveGrantTargets(GrantKindSSHKey, "key"))
++
++	require.NoError(t, s.ConfirmRequest(t.Context(), id))
++	require.Equal(t, RequestStatusApproved, s.requestStatuses[id])
++	require.Equal(t, target, s.grantTargets[id])
++	require.Equal(t, GrantStatusActive, s.grantStatuses[id])
++}
++
++func TestStoreGrantAccessRejectsDuplicateOnlyWhileActive(t *testing.T) {
++	s := newTestingStore(t, func(_ context.Context) (bool, error) { return false, nil })
++	addInstalledTestingMachine(t, s, "m1")
++
++	target := GrantTarget{Kind: GrantKindToken, Name: "token", Machine: "m1"}
++	firstID, _, err := s.GrantAccess(t.Context(), target, 1, time.Now().Add(time.Hour), false)
++	require.NoError(t, err)
++
++	_, _, err = s.GrantAccess(t.Context(), target, 1, time.Now().Add(time.Hour), false)
++	require.ErrorIs(t, err, ErrCouldNotAddGrant)
++
++	require.NoError(t, s.RevokeGrant(t.Context(), firstID))
++
++	secondID, status, err := s.GrantAccess(t.Context(), target, 1, time.Now().Add(time.Hour), false)
++	require.NoError(t, err)
++	require.Equal(t, RequestStatusApproved, status)
++	require.NotEqual(t, firstID, secondID)
++	require.Equal(t, []string{"m1"}, s.ActiveGrantTargets(GrantKindToken, "token"))
++}
++
++func TestStoreGrantAccessFiltersTargetsAndMachineStatuses(t *testing.T) {
++	s := newTestingStore(t, func(_ context.Context) (bool, error) { return false, nil })
++
++	var invalidTargetTests = []struct {
++		name   string
++		target GrantTarget
++	}{
++		{name: "empty kind", target: GrantTarget{Name: "token", Machine: "m1"}},
++		{name: "empty name", target: GrantTarget{Kind: GrantKindToken, Machine: "m1"}},
++		{name: "empty machine", target: GrantTarget{Kind: GrantKindToken, Name: "token"}},
++		{name: "missing machine", target: GrantTarget{Kind: GrantKindToken, Name: "token", Machine: "missing"}},
++	}
++
++	for _, tt := range invalidTargetTests {
++		t.Run(tt.name, func(t *testing.T) {
++			_, _, err := s.GrantAccess(t.Context(), tt.target, 1, time.Now().Add(time.Hour), false)
++			require.ErrorIs(t, err, ErrCouldNotAddGrant)
++		})
++	}
++
++	require.NoError(t, s.AddMachine(t.Context(), MachineConfig{Name: "not-installed"}))
++	_, _, err := s.GrantAccess(t.Context(), GrantTarget{Kind: GrantKindToken, Name: "token", Machine: "not-installed"}, 1, time.Now().Add(time.Hour), false)
++	require.ErrorIs(t, err, ErrCouldNotAddGrant)
++
++	require.NoError(t, s.AddMachine(t.Context(), MachineConfig{Name: "installing"}))
++	require.NoError(t, s.Install(t.Context(), "installing"))
++	_, _, err = s.GrantAccess(t.Context(), GrantTarget{Kind: GrantKindToken, Name: "token", Machine: "installing"}, 1, time.Now().Add(time.Hour), false)
++	require.ErrorIs(t, err, ErrCouldNotAddGrant)
++
++	require.NoError(t, s.AddMachine(t.Context(), MachineConfig{Name: "install-failed"}))
++	require.NoError(t, s.Install(t.Context(), "install-failed"))
++	require.NoError(t, s.InstallFail(t.Context(), "install-failed"))
++	_, _, err = s.GrantAccess(t.Context(), GrantTarget{Kind: GrantKindToken, Name: "token", Machine: "install-failed"}, 1, time.Now().Add(time.Hour), false)
++	require.ErrorIs(t, err, ErrCouldNotAddGrant)
++
++	addInstalledTestingMachine(t, s, "stopped")
++	_, status, err := s.GrantAccess(t.Context(), GrantTarget{Kind: GrantKindToken, Name: "token", Machine: "stopped"}, 1, time.Now().Add(time.Hour), false)
++	require.NoError(t, err)
++	require.Equal(t, RequestStatusApproved, status)
++}
++
++func TestStoreRevokeAccess(t *testing.T) {
++	s := newTestingStore(t, func(_ context.Context) (bool, error) { return false, nil })
++	addInstalledTestingMachine(t, s, "m2")
++	addInstalledTestingMachine(t, s, "m1")
++
++	for _, machine := range []string{"m2", "m1"} {
++		target := GrantTarget{Kind: GrantKindToken, Name: "token", Machine: machine}
++		_, _, err := s.GrantAccess(t.Context(), target, 1, time.Now().Add(time.Hour), false)
++		require.NoError(t, err)
++	}
++
++	otherTarget := GrantTarget{Kind: GrantKindToken, Name: "other", Machine: "m1"}
++	_, _, err := s.GrantAccess(t.Context(), otherTarget, 1, time.Now().Add(time.Hour), false)
++	require.NoError(t, err)
++
++	require.Equal(t, []string{"m1", "m2"}, s.ActiveGrantTargets(GrantKindToken, "token"))
++
++	revoked, err := s.RevokeAccess(t.Context(), GrantKindToken, "token")
++	require.NoError(t, err)
++	require.Equal(t, 2, revoked)
++	require.Empty(t, s.ActiveGrantTargets(GrantKindToken, "token"))
++	require.Equal(t, []string{"m1"}, s.ActiveGrantTargets(GrantKindToken, "other"))
++
++	revoked, err = s.RevokeAccess(t.Context(), GrantKindToken, "token")
++	require.NoError(t, err)
++	require.Zero(t, revoked)
++}
++
++func TestStoreRevokeAccessFrom(t *testing.T) {
++	s := newTestingStore(t, func(_ context.Context) (bool, error) { return false, nil })
++	addInstalledTestingMachine(t, s, "m1")
++	addInstalledTestingMachine(t, s, "m2")
++
++	firstTarget := GrantTarget{Kind: GrantKindToken, Name: "token", Machine: "m1"}
++	secondTarget := GrantTarget{Kind: GrantKindToken, Name: "token", Machine: "m2"}
++	for _, target := range []GrantTarget{firstTarget, secondTarget} {
++		_, _, err := s.GrantAccess(t.Context(), target, 1, time.Now().Add(time.Hour), false)
++		require.NoError(t, err)
++	}
++
++	require.NoError(t, s.RevokeAccessFrom(t.Context(), firstTarget))
++	require.Equal(t, []string{"m2"}, s.ActiveGrantTargets(GrantKindToken, "token"))
++	require.ErrorIs(t, s.RevokeAccessFrom(t.Context(), firstTarget), ErrCouldNotFindGrant)
+ }
+
