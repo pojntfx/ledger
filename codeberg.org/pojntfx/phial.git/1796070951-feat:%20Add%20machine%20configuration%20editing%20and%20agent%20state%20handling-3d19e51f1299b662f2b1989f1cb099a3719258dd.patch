@@ -1,0 +1,482 @@
+From 3d19e51f1299b662f2b1989f1cb099a3719258dd Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Mon, 30 Nov 2026 21:35:51 +0100
+Subject: [PATCH] feat: Add machine configuration editing and agent state handling
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/pkg/state/errors.go b/pkg/state/errors.go
+index 83b76635ebb45138285831b183e30358d4deb75a..b2ef0b3fdc9ef70d9fe26abd6edb67af20d6a508 100644
+--- a/pkg/state/errors.go
++++ b/pkg/state/errors.go
+@@ -4,6 +4,8 @@ import "errors"
+ 
+ var (
+ 	ErrCouldNotAddMachine  = errors.New("could not add machine")
++	ErrCouldNotUpdateMachine = errors.New("could not update machine")
++	ErrCouldNotDeleteMachine = errors.New("could not delete machine")
+ 	ErrCouldNotFindMachine = errors.New("could not find machine")
+ 
+ 	ErrCouldNotAddRequest  = errors.New("could not add request")
+diff --git a/pkg/state/machine.go b/pkg/state/machine.go
+index ddc717d86dd5dd6e8e62abb7018180960bfe0fcd..111e64dba727d56b4d4a49cb40d642214026d268 100644
+--- a/pkg/state/machine.go
++++ b/pkg/state/machine.go
+@@ -12,10 +12,51 @@ 	OnStatusChange      func(ctx context.Context, status MachineStatus) error
+ 	OnInstallStepChange func(ctx context.Context, step InstallStep) error
+ }
+ 
++type MachineDisplay string
++
++const (
++	MachineDisplayHeadless MachineDisplay = "egl-headless"
++	MachineDisplayGTK      MachineDisplay = "gtk"
++	MachineDisplayNone     MachineDisplay = "none"
++)
++
++type MachineGPU string
++
++const (
++	MachineGPUVenus MachineGPU = "venus"
++	MachineGPUVirGL MachineGPU = "virgl"
++	MachineGPUNone  MachineGPU = "none"
++)
++
++type MachineAudio string
++
++const (
++	MachineAudioNone MachineAudio = "none"
++	MachineAudioHDA  MachineAudio = "hda"
++)
++
++type MachineNetwork string
++
++const (
++	MachineNetworkAuto   MachineNetwork = "auto"
++	MachineNetworkOn     MachineNetwork = "on"
++	MachineNetworkOff    MachineNetwork = "off"
++	MachineNetworkPasst  MachineNetwork = "passt"
++	MachineNetworkStream MachineNetwork = "stream"
++)
++
+ type MachineConfig struct {
+-	Name      string
+-	MemoryGiB int
+-	DiskGiB   int
++	Name        string
++	VCPUs       int
++	MemoryGiB   int
++	DiskGiB     int
++	Display     MachineDisplay
++	GPU         MachineGPU
++	Audio       MachineAudio
++	NetLAN      MachineNetwork
++	NetFallback MachineNetwork
++	SecureBoot  bool
++	HugePages   bool
+ }
+ 
+ type InstallProgress struct {
+@@ -45,14 +86,24 @@ }
+ 
+ type MachineInfo struct {
+ 	Name            string
++	VCPUs           int
+ 	MemoryGiB       int
+ 	DiskGiB         int
++	Display         MachineDisplay
++	GPU             MachineGPU
++	Audio           MachineAudio
++	NetLAN          MachineNetwork
++	NetFallback     MachineNetwork
++	SecureBoot      bool
++	HugePages       bool
+ 	Status          MachineStatus
+ 	Ready           bool
++	AgentOutdated   bool
+ 	InstallStep     InstallStep
+ 	InstallProgress InstallProgress
+ 	Usage           MachineUsage
+ }
++
+ 
+ func (m MachineInfo) Installed() bool {
+ 	switch m.Status {
+diff --git a/pkg/state/store.go b/pkg/state/store.go
+index f338bac582167113797071073707434a425a3cea..897c3b779c1c1c8d8012ed9e5d7038ac626e0a8a 100644
+--- a/pkg/state/store.go
++++ b/pkg/state/store.go
+@@ -39,6 +39,7 @@ 	machine        *Machine
+ 	install        InstallProgress
+ 	usage          MachineUsage
+ 	ready          bool
++	agentOutdated  bool
+ 	lifecycleTicks int
+ 	readyTicks     int
+ }
+@@ -363,6 +364,13 @@ func (s *Store) AddMachine(ctx context.Context, config MachineConfig) error {
+ 	s.mu.Lock()
+ 	defer s.mu.Unlock()
+ 
++	config.SecureBoot = true
++
++	return s.addMachine(ctx, config)
++}
++
++
++func (s *Store) addMachine(ctx context.Context, config MachineConfig) error {
+ 	if config.Name == "" {
+ 		return ErrCouldNotAddMachine
+ 	}
+@@ -371,25 +379,45 @@ 	if _, ok := s.machines[config.Name]; ok {
+ 		return ErrCouldNotAddMachine
+ 	}
+ 
+-	m := NewMachine(s.ctx, s.log, &MachineHooks{
++	if config.Display == "" {
++		config.Display = MachineDisplayGTK
++	}
++	if config.GPU == "" {
++		config.GPU = MachineGPUVenus
++	}
++	if config.Audio == "" {
++		config.Audio = MachineAudioHDA
++	}
++	if config.NetLAN == "" {
++		config.NetLAN = MachineNetworkAuto
++	}
++	if config.NetFallback == "" {
++		config.NetFallback = MachineNetworkPasst
++	}
++
++	entry := &machineEntry{
++		config:  config,
++		install: newInstallProgress(),
++	}
++	entry.machine = NewMachine(s.ctx, s.log, &MachineHooks{
+ 		OnStatusChange: func(ctx context.Context, status MachineStatus) error {
+-			s.machineStatuses[config.Name] = status
++			s.machineStatuses[entry.config.Name] = status
+ 
+ 			return s.onChange(ctx)
+ 		},
+ 		OnInstallStepChange: func(ctx context.Context, step InstallStep) error {
+-			s.machineInstallSteps[config.Name] = step
++			s.machineInstallSteps[entry.config.Name] = step
+ 
+ 			return s.onChange(ctx)
+ 		},
+ 	})
+-	s.machines[config.Name] = &machineEntry{
+-		config:  config,
+-		machine: m,
+-		install: newInstallProgress(),
++	s.machines[config.Name] = entry
++
++	if err := entry.machine.FlushStatus(ctx); err != nil {
++		return err
+ 	}
+ 
+-	return m.FlushStatus(ctx)
++	return nil
+ }
+ 
+ func (s *Store) Machines() []MachineInfo {
+@@ -405,10 +433,19 @@ 		}
+ 
+ 		machines = append(machines, MachineInfo{
+ 			Name:            name,
++			VCPUs:           entry.config.VCPUs,
+ 			MemoryGiB:       entry.config.MemoryGiB,
+ 			DiskGiB:         entry.config.DiskGiB,
++			Display:         entry.config.Display,
++			GPU:             entry.config.GPU,
++			Audio:           entry.config.Audio,
++			NetLAN:          entry.config.NetLAN,
++			NetFallback:     entry.config.NetFallback,
++			SecureBoot:      entry.config.SecureBoot,
++			HugePages:       entry.config.HugePages,
+ 			Status:          status,
+ 			Ready:           entry.ready,
++			AgentOutdated:   entry.agentOutdated,
+ 			InstallStep:     s.machineInstallSteps[name],
+ 			InstallProgress: entry.install,
+ 			Usage:           entry.usage,
+@@ -422,6 +459,111 @@
+ 	return machines
+ }
+ 
++func (s *Store) UpdateMachine(ctx context.Context, id string, config MachineConfig) error {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++
++	entry, ok := s.machines[id]
++	if !ok {
++		return ErrCouldNotFindMachine
++	}
++
++	if !machineConfigurationEditable(s.machineStatuses[id]) || config.Name == "" {
++		return ErrCouldNotUpdateMachine
++	}
++
++	if config.Name != id {
++		if _, exists := s.machines[config.Name]; exists {
++			return ErrCouldNotUpdateMachine
++		}
++	}
++
++	delete(s.machines, id)
++	entry.config = config
++	s.machines[config.Name] = entry
++
++	if config.Name != id {
++		if status, exists := s.machineStatuses[id]; exists {
++			delete(s.machineStatuses, id)
++			s.machineStatuses[config.Name] = status
++		}
++		if step, exists := s.machineInstallSteps[id]; exists {
++			delete(s.machineInstallSteps, id)
++			s.machineInstallSteps[config.Name] = step
++		}
++
++		for grantID, target := range s.grantTargets {
++			if target.Machine == id {
++				target.Machine = config.Name
++				s.grantTargets[grantID] = target
++			}
++		}
++		for requestID, target := range s.requestTargets {
++			if target.Machine == id {
++				target.Machine = config.Name
++				s.requestTargets[requestID] = target
++			}
++		}
++	}
++
++	if err := s.onChange(ctx); err != nil {
++		return err
++	}
++
++	return nil
++}
++
++func (s *Store) DeleteMachine(ctx context.Context, id string) error {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++
++	if _, ok := s.machines[id]; !ok {
++		return ErrCouldNotFindMachine
++	}
++
++	if !machineConfigurationEditable(s.machineStatuses[id]) {
++		return ErrCouldNotDeleteMachine
++	}
++
++	delete(s.machines, id)
++	delete(s.machineStatuses, id)
++	delete(s.machineInstallSteps, id)
++
++	for grantID, target := range s.grantTargets {
++		if target.Machine != id {
++			continue
++		}
++
++		delete(s.grants, grantID)
++		delete(s.grantStatuses, grantID)
++		delete(s.grantTargets, grantID)
++	}
++	for requestID, target := range s.requestTargets {
++		if target.Machine != id {
++			continue
++		}
++
++		delete(s.requests, requestID)
++		delete(s.requestStatuses, requestID)
++		delete(s.requestTargets, requestID)
++	}
++
++	if err := s.onChange(ctx); err != nil {
++		return err
++	}
++
++	return nil
++}
++
++func machineConfigurationEditable(status MachineStatus) bool {
++	switch status {
++	case MachineStatusNotInstalled, MachineStatusInstallFailed, MachineStatusStopped:
++		return true
++	default:
++		return false
++	}
++}
++
+ func (s *Store) Install(ctx context.Context, id string) error {
+ 	s.mu.Lock()
+ 	defer s.mu.Unlock()
+@@ -618,12 +760,19 @@ func (s *Store) AgentUpdated(ctx context.Context, id string) error {
+ 	s.mu.Lock()
+ 	defer s.mu.Unlock()
+ 
+-	m, err := s.machine(id)
+-	if err != nil {
++	entry, ok := s.machines[id]
++	if !ok {
++		return ErrCouldNotFindMachine
++	}
++
++	if err := entry.machine.AgentUpdated(ctx); err != nil {
+ 		return err
+ 	}
+ 
+-	return m.AgentUpdated(ctx)
++	entry.agentOutdated = false
++	entry.lifecycleTicks = 0
++
++	return s.onChange(ctx)
+ }
+ 
+ func (s *Store) AddRequest(ctx context.Context, id string, maxUses int, expiresAt time.Time, persistent bool, deadline time.Time) error {
+@@ -635,6 +784,9 @@ }
+ 
+ func (s *Store) addRequest(ctx context.Context, id string, target GrantTarget, maxUses int, expiresAt time.Time, persistent bool, deadline time.Time) error {
+ 	if _, ok := s.requests[id]; ok {
++		return ErrCouldNotAddRequest
++	}
++	if _, ok := s.grants[id]; ok {
+ 		return ErrCouldNotAddRequest
+ 	}
+ 
+@@ -1055,6 +1207,11 @@ 			if entry.lifecycleTicks >= machineTransitionTicks {
+ 				entry.lifecycleTicks = 0
+ 
+ 				if err := entry.machine.AgentUpdated(ctx); err != nil {
++					return err
++				}
++
++				entry.agentOutdated = false
++				if err := s.onChange(ctx); err != nil {
+ 					return err
+ 				}
+ 			}
+diff --git a/pkg/state/store_test.go b/pkg/state/store_test.go
+index 1dde18f05e2dfdea702b01001528d4ab982a9a24..1184140173c9c10fd8ec40edb5ae91be8b92ec79 100644
+--- a/pkg/state/store_test.go
++++ b/pkg/state/store_test.go
+@@ -567,3 +567,115 @@ 	require.NoError(t, s.RevokeAccessFrom(t.Context(), firstTarget))
+ 	require.Equal(t, []string{"m2"}, s.ActiveGrantTargets(GrantKindToken, "token"))
+ 	require.ErrorIs(t, s.RevokeAccessFrom(t.Context(), firstTarget), ErrCouldNotFindGrant)
+ }
++
++
++
++func TestStoreUpdateMachine(t *testing.T) {
++	s := newTestingStore(t, func(_ context.Context) (bool, error) { return false, nil })
++	addInstalledTestingMachine(t, s, "m1")
++	require.NoError(t, s.AddMachine(t.Context(), MachineConfig{Name: "m2"}))
++
++	target := GrantTarget{Kind: GrantKindToken, Name: "e2e_host_test", Machine: "m1"}
++	grantID, _, err := s.GrantAccess(t.Context(), target, 1, time.Now().Add(time.Hour), false)
++	require.NoError(t, err)
++
++	config := MachineConfig{
++		Name:        "renamed",
++		VCPUs:       4,
++		MemoryGiB:   16,
++		DiskGiB:     64,
++		Display:     "egl-headless",
++		GPU:         "virgl",
++		Audio:       "none",
++		NetLAN:      "off",
++		NetFallback: "stream",
++		SecureBoot:  false,
++		HugePages:   true,
++	}
++	require.NoError(t, s.UpdateMachine(t.Context(), "m1", config))
++
++	machine := s.Machines()[1]
++	require.Equal(t, "renamed", machine.Name)
++	require.Equal(t, config.VCPUs, machine.VCPUs)
++	require.Equal(t, config.MemoryGiB, machine.MemoryGiB)
++	require.Equal(t, config.DiskGiB, machine.DiskGiB)
++	require.Equal(t, config.Display, machine.Display)
++	require.Equal(t, config.GPU, machine.GPU)
++	require.Equal(t, config.Audio, machine.Audio)
++	require.Equal(t, config.NetLAN, machine.NetLAN)
++	require.Equal(t, config.NetFallback, machine.NetFallback)
++	require.Equal(t, config.SecureBoot, machine.SecureBoot)
++	require.Equal(t, config.HugePages, machine.HugePages)
++	require.Equal(t, MachineStatusStopped, machine.Status)
++	require.Equal(t, config.Name, s.grantTargets[grantID].Machine)
++	require.Equal(t, config.Name, s.requestTargets[grantID].Machine)
++	require.NotContains(t, s.machineStatuses, "m1")
++
++	require.ErrorIs(t, s.UpdateMachine(t.Context(), "renamed", MachineConfig{Name: "m2"}), ErrCouldNotUpdateMachine)
++	require.NoError(t, s.Start(t.Context(), "renamed"))
++	require.ErrorIs(t, s.UpdateMachine(t.Context(), "renamed", config), ErrCouldNotUpdateMachine)
++}
++
++
++func TestStoreDeleteMachineCleansUpGrants(t *testing.T) {
++	s := newTestingStore(t, func(_ context.Context) (bool, error) { return false, nil })
++	addInstalledTestingMachine(t, s, "m1")
++	addInstalledTestingMachine(t, s, "m2")
++
++	firstTarget := GrantTarget{Kind: GrantKindToken, Name: "e2e_host_test", Machine: "m1"}
++	firstID, _, err := s.GrantAccess(t.Context(), firstTarget, 1, time.Now().Add(time.Hour), false)
++	require.NoError(t, err)
++	secondTarget := GrantTarget{Kind: GrantKindToken, Name: "e2e_host_test", Machine: "m2"}
++	secondID, _, err := s.GrantAccess(t.Context(), secondTarget, 1, time.Now().Add(time.Hour), false)
++	require.NoError(t, err)
++
++	require.NoError(t, s.DeleteMachine(t.Context(), "m1"))
++
++	machines := s.Machines()
++	require.Len(t, machines, 1)
++	require.Equal(t, "m2", machines[0].Name)
++	require.NotContains(t, s.machines, "m1")
++	require.NotContains(t, s.machineStatuses, "m1")
++	require.NotContains(t, s.grants, firstID)
++	require.NotContains(t, s.grantStatuses, firstID)
++	require.NotContains(t, s.grantTargets, firstID)
++	require.NotContains(t, s.requests, firstID)
++	require.NotContains(t, s.requestStatuses, firstID)
++	require.NotContains(t, s.requestTargets, firstID)
++	require.Contains(t, s.grants, secondID)
++	require.Equal(t, "m2", s.grantTargets[secondID].Machine)
++
++	require.NoError(t, s.Start(t.Context(), "m2"))
++	require.ErrorIs(t, s.DeleteMachine(t.Context(), "m2"), ErrCouldNotDeleteMachine)
++}
++
++
++func TestStoreRestartAndUpdateAgentResumeStates(t *testing.T) {
++	s := newTestingStore(t, func(_ context.Context) (bool, error) { return false, nil })
++	addInstalledTestingMachine(t, s, "m1")
++	require.NoError(t, s.Start(t.Context(), "m1"))
++	require.NoError(t, s.Started(t.Context(), "m1"))
++
++	require.NoError(t, s.Restart(t.Context(), "m1"))
++	require.Equal(t, MachineStatusRestarting, s.Machines()[0].Status)
++	require.Error(t, s.Restart(t.Context(), "m1"))
++	require.NoError(t, s.Restarted(t.Context(), "m1"))
++	require.Equal(t, MachineStatusRunning, s.Machines()[0].Status)
++
++	s.machines["m1"].agentOutdated = true
++	require.NoError(t, s.UpdateAgent(t.Context(), "m1"))
++	require.Equal(t, MachineStatusUpdatingAgent, s.Machines()[0].Status)
++	for range machineTransitionTicks {
++		require.NoError(t, s.advance(t.Context()))
++	}
++	require.Equal(t, MachineStatusRunning, s.Machines()[0].Status)
++	require.False(t, s.Machines()[0].AgentOutdated)
++
++	require.NoError(t, s.Stop(t.Context(), "m1"))
++	require.NoError(t, s.Stopped(t.Context(), "m1"))
++	s.machines["m1"].agentOutdated = true
++	require.NoError(t, s.UpdateAgent(t.Context(), "m1"))
++	require.NoError(t, s.AgentUpdated(t.Context(), "m1"))
++	require.Equal(t, MachineStatusStopped, s.Machines()[0].Status)
++	require.False(t, s.Machines()[0].AgentOutdated)
++}
+
