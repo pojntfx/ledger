@@ -1,0 +1,1023 @@
+From 02fc60d189f4c024f816f7cf8ce49e632397ff14 Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Tue, 01 Dec 2026 13:04:49 +0100
+Subject: [PATCH] feat: Add token editing and in-memory action history
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/assets/resources/add-token-dialog.blp b/assets/resources/add-token-dialog.blp
+index 4313a90d863b43561ac18720e5dbde85fe7ae20b..c66fff640fac58190564d6dfefb97b3977a0bc26 100644
+--- a/assets/resources/add-token-dialog.blp
++++ b/assets/resources/add-token-dialog.blp
+@@ -2,11 +2,11 @@ using Gtk 4.0;
+ using Adw 1;
+ 
+ template $PhialAddTokenDialog: Adw.Dialog {
++  title: _("Add Token");
+   presentation-mode: auto;
+   content-width: 360;
+   content-height: -1;
+   follows-content-size: false;
+-  title: _("Add Token");
+ 
+   child: Adw.ToolbarView {
+     [top]
+@@ -21,12 +21,12 @@         use-underline: true;
+         action-name: "window.close";
+       }
+ 
+-      title-widget: Adw.WindowTitle {
++      title-widget: Adw.WindowTitle title {
+         title: _("Add Token");
+       };
+ 
+       [end]
+-      Button {
++      Button confirm_button {
+         sensitive: false;
+         label: _("_Add");
+         use-underline: true;
+@@ -42,12 +42,38 @@         Adw.EntryRow name_row {
+           title: _("_Name");
+           use-underline: true;
+           show-apply-button: false;
++
++          [suffix]
++          MenuButton name_error_button {
++            visible: false;
++            icon-name: "dialog-warning-symbolic";
++            tooltip-text: _("Show Error");
++            valign: center;
++            popover: name_error_popover;
++            styles [
++              "flat",
++              "circular",
++            ]
++          }
+         }
+ 
+         Adw.PasswordEntryRow value_row {
+           title: _("_Value");
+           use-underline: true;
+           show-apply-button: false;
++
++          [suffix]
++          MenuButton value_error_button {
++            visible: false;
++            icon-name: "dialog-warning-symbolic";
++            tooltip-text: _("Show Error");
++            valign: center;
++            popover: value_error_popover;
++            styles [
++              "flat",
++              "circular",
++            ]
++          }
+         }
+ 
+         Adw.ComboRow delivery_row {
+@@ -65,8 +91,54 @@           visible: false;
+           title: _("_Upstream URL");
+           use-underline: true;
+           show-apply-button: false;
++
++          [suffix]
++          MenuButton upstream_error_button {
++            visible: false;
++            icon-name: "dialog-warning-symbolic";
++            tooltip-text: _("Show Error");
++            valign: center;
++            popover: upstream_error_popover;
++            styles [
++              "flat",
++              "circular",
++            ]
++          }
+         }
+       }
+     };
+   };
+ }
++
++Popover value_error_popover {
++  Label {
++    label: _("A value is required");
++    wrap: true;
++    max-width-chars: 40;
++    xalign: 0;
++    selectable: true;
++    accessible-role: alert;
++  }
++}
++
++Popover name_error_popover {
++  Label name_error_label {
++    label: _("A token with this name already exists");
++    wrap: true;
++    max-width-chars: 40;
++    xalign: 0;
++    selectable: true;
++    accessible-role: alert;
++  }
++}
++
++Popover upstream_error_popover {
++  Label {
++    label: _("Use a URL with an http or https scheme and a host");
++    wrap: true;
++    max-width-chars: 40;
++    xalign: 0;
++    selectable: true;
++    accessible-role: alert;
++  }
++}
+diff --git a/internal/components/add_token_dialog.go b/internal/components/add_token_dialog.go
+index dc2b97be06cc97cc2209b4f66675383e0c82e581..ce85a3ef934009988c00bde5b86021d0b32c1870 100644
+--- a/internal/components/add_token_dialog.go
++++ b/internal/components/add_token_dialog.go
+@@ -1,15 +1,20 @@
+ package components
+ 
+ import (
++	"context"
+ 	"log/slog"
+ 	"runtime"
++	"strings"
+ 	"unsafe"
+ 
+ 	"codeberg.org/pojntfx/phial/assets/resources"
++	"codeberg.org/pojntfx/phial/pkg/state"
+ 	"codeberg.org/puregotk/puregotk/v4/adw"
++	"codeberg.org/puregotk/puregotk/v4/gio"
+ 	"codeberg.org/puregotk/puregotk/v4/glib"
+ 	"codeberg.org/puregotk/puregotk/v4/gobject"
+ 	"codeberg.org/puregotk/puregotk/v4/gtk"
++	. "github.com/pojntfx/go-gettext/pkg/i18n"
+ )
+ 
+ var (
+@@ -19,17 +24,31 @@
+ type AddTokenDialog struct {
+ 	adw.Dialog
+ 
+-	log *slog.Logger
++	ctx   context.Context
++	store *state.Store
++	log   *slog.Logger
+ 
+-	nameRow     *adw.EntryRow
+-	valueRow    *adw.PasswordEntryRow
+-	deliveryRow *adw.ComboRow
+-	upstreamRow *adw.EntryRow
++	title         *adw.WindowTitle
++	confirmButton *gtk.Button
++	nameRow       *adw.EntryRow
++	valueRow      *adw.PasswordEntryRow
++	deliveryRow   *adw.ComboRow
++	upstreamRow   *adw.EntryRow
+ 
+-	callbacks []interface{}
++	nameErrorButton     *gtk.MenuButton
++	valueErrorButton    *gtk.MenuButton
++	upstreamErrorButton *gtk.MenuButton
++	nameErrorLabel      *gtk.Label
++
++	nameTouched     bool
++	valueTouched    bool
++	upstreamTouched bool
++
++	originalName string
++	callbacks    []interface{}
+ }
+ 
+-func NewAddTokenDialog(log *slog.Logger) AddTokenDialog {
++func NewAddTokenDialog(ctx context.Context, store *state.Store, log *slog.Logger) AddTokenDialog {
+ 	obj := gobject.NewObject(gTypeAddTokenDialog, "css-name")
+ 	gobject.IncreaseRef(obj.GoPointer())
+ 
+@@ -37,10 +56,79 @@ 	var v AddTokenDialog
+ 	obj.Cast(&v)
+ 
+ 	dialog := (*AddTokenDialog)(unsafe.Pointer(obj.GetData(dataKeyGoInstance)))
++	dialog.ctx = ctx
++	dialog.store = store
+ 	dialog.log = log
+ 
++	onConfirm := func(gtk.Button) {
++		draft := dialog.draft()
++		if !draft.Valid() {
++			return
++		}
++
++		secret := state.Secret{
++			Name:     draft.Name,
++			Mode:     draft.Mode,
++			Upstream: draft.Upstream,
++			Value:    draft.Value,
++		}
++
++		var err error
++		if dialog.originalName == "" {
++			err = dialog.store.AddSecret(dialog.ctx, secret)
++		} else {
++			err = dialog.store.UpdateSecret(dialog.ctx, dialog.originalName, secret)
++		}
++		if err != nil {
++			dialog.log.Error("Could not save token", "err", err)
++
++			return
++		}
++
++		dialog.Close()
++	}
++	dialog.callbacks = append(dialog.callbacks, &onConfirm)
++	dialog.confirmButton.ConnectClicked(&onConfirm)
++
++	confirmAction := gio.NewSimpleAction("confirm", nil)
++	onConfirmAction := func(gio.SimpleAction, uintptr) {
++		onConfirm(gtk.Button{})
++	}
++	dialog.callbacks = append(dialog.callbacks, &onConfirmAction)
++	confirmAction.ConnectActivate(&onConfirmAction)
++	actionGroup := gio.NewSimpleActionGroup()
++	actionGroup.AddAction(confirmAction)
++	dialog.InsertActionGroup("tokens", actionGroup)
++	{
++		var app adw.Application
++		gio.ApplicationGetDefault().Cast(&app)
++		app.SetAccelsForAction("tokens.confirm", []string{`<Alt>a`})
++	}
++
++	onNameChanged := func() {
++		dialog.nameTouched = true
++		dialog.validate()
++	}
++	dialog.callbacks = append(dialog.callbacks, &onNameChanged)
++	dialog.nameRow.PreferencesRow.ListBoxRow.Widget.InitiallyUnowned.Object.ConnectSignal("changed", &onNameChanged)
++
++	onValueChanged := func() {
++		dialog.valueTouched = true
++		dialog.validate()
++	}
++	dialog.callbacks = append(dialog.callbacks, &onValueChanged)
++	dialog.valueRow.EntryRow.PreferencesRow.ListBoxRow.Widget.InitiallyUnowned.Object.ConnectSignal("changed", &onValueChanged)
++
++	onUpstreamChanged := func() {
++		dialog.upstreamTouched = true
++		dialog.validate()
++	}
++	dialog.callbacks = append(dialog.callbacks, &onUpstreamChanged)
++	dialog.upstreamRow.PreferencesRow.ListBoxRow.Widget.InitiallyUnowned.Object.ConnectSignal("changed", &onUpstreamChanged)
++
+ 	onDeliveryChanged := func(gobject.Object, uintptr) {
+ 		dialog.updateUpstreamVisibility()
++		dialog.validate()
+ 	}
+ 	dialog.callbacks = append(dialog.callbacks, &onDeliveryChanged)
+ 	dialog.deliveryRow.ConnectNotify(&onDeliveryChanged)
+@@ -51,11 +139,121 @@ 	return v
+ }
+ 
+ func (w *AddTokenDialog) Refresh() {
++	w.originalName = ""
++	w.nameTouched = false
++	w.valueTouched = false
++	w.upstreamTouched = false
++	w.Dialog.SetTitle(L("Add Token"))
++	w.title.SetTitle(L("Add Token"))
++	w.confirmButton.SetLabel(L("_Add"))
++	w.nameRow.SetEditable(true)
+ 	w.nameRow.SetText("")
++	w.valueRow.SetTitle(L("_Value"))
+ 	w.valueRow.SetText("")
+ 	w.deliveryRow.SetSelected(0)
+ 	w.upstreamRow.SetText("")
+ 	w.updateUpstreamVisibility()
++	w.validate()
++}
++
++func (w *AddTokenDialog) Open(parent *gtk.Widget) {
++	w.Refresh()
++
++	w.updateUpstreamVisibility()
++	w.validate()
++	w.Dialog.SetContentHeight(-1)
++	w.Present(parent)
++	w.nameRow.GrabFocus()
++}
++
++func (w *AddTokenDialog) OpenEdit(secret state.Secret, parent *gtk.Widget) {
++	w.Refresh()
++
++	w.originalName = secret.Name
++	w.Dialog.SetTitle(L("Edit Token"))
++	w.title.SetTitle(L("Edit Token"))
++	w.confirmButton.SetLabel(L("_Save"))
++	w.nameRow.SetEditable(false)
++	w.nameRow.SetText(secret.Name)
++	w.valueRow.SetTitle(L("_Value (leave empty to keep current)"))
++	w.upstreamRow.SetText(secret.Upstream)
++	if secret.Mode == state.SecretModeProxy {
++		w.deliveryRow.SetSelected(1)
++	}
++
++	w.updateUpstreamVisibility()
++	w.validate()
++	w.Dialog.SetContentHeight(-1)
++	w.Present(parent)
++	w.valueRow.GrabFocus()
++}
++
++func (w *AddTokenDialog) draft() state.TokenDraft {
++	mode := state.SecretModeEnvironment
++	if w.deliveryRow.GetSelected() == 1 {
++		mode = state.SecretModeProxy
++	}
++
++	return state.TokenDraft{
++		Name:     w.nameRow.GetText(),
++		Mode:     mode,
++		Upstream: w.upstreamRow.GetText(),
++		Value:    w.valueRow.GetText(),
++		Existing: w.originalName != "",
++	}
++}
++
++func (w *AddTokenDialog) validate() {
++	draft := w.draft()
++	duplicate := false
++	if w.originalName == "" {
++		name := strings.TrimSpace(draft.Name)
++		for _, secret := range w.store.Secrets() {
++			if secret.Name == name {
++				duplicate = true
++
++				break
++			}
++		}
++	}
++
++	err := draft.Validate(duplicate)
++
++	w.confirmButton.SetSensitive(err == nil)
++	w.nameRow.RemoveCssClass("error")
++	w.nameErrorButton.SetVisible(false)
++	w.valueRow.RemoveCssClass("error")
++	w.valueErrorButton.SetVisible(false)
++	w.upstreamRow.RemoveCssClass("error")
++	w.upstreamErrorButton.SetVisible(false)
++
++	if err == state.ErrTokenNameRequired && !w.nameTouched {
++		err = nil
++	}
++	if err == state.ErrTokenValueRequired && !w.valueTouched {
++		err = nil
++	}
++	if err == state.ErrTokenUpstreamRequired && !w.upstreamTouched {
++		err = nil
++	}
++
++	switch err {
++	case nil:
++	case state.ErrTokenUpstreamRequired, state.ErrTokenUpstreamInvalid:
++		w.upstreamRow.AddCssClass("error")
++		w.upstreamErrorButton.SetVisible(true)
++	case state.ErrTokenValueRequired:
++		w.valueRow.AddCssClass("error")
++		w.valueErrorButton.SetVisible(true)
++	case state.ErrTokenAlreadyExists:
++		w.nameErrorLabel.SetLabel(L("A token with this name already exists"))
++		w.nameRow.AddCssClass("error")
++		w.nameErrorButton.SetVisible(true)
++	default:
++		w.nameErrorLabel.SetLabel(L("A name is required"))
++		w.nameRow.AddCssClass("error")
++		w.nameErrorButton.SetVisible(true)
++	}
+ }
+ 
+ func (w *AddTokenDialog) updateUpstreamVisibility() {
+@@ -66,10 +264,16 @@ func init() {
+ 	var dialogClassInit gobject.ClassInitFunc = func(tc *gobject.TypeClass, u uintptr) {
+ 		typeClass := (*gtk.WidgetClass)(unsafe.Pointer(tc))
+ 		typeClass.SetTemplateFromResource(resources.ResourceAddTokenDialogUIPath)
++		typeClass.BindTemplateChildFull("title", false, 0)
++		typeClass.BindTemplateChildFull("confirm_button", false, 0)
+ 		typeClass.BindTemplateChildFull("name_row", false, 0)
+ 		typeClass.BindTemplateChildFull("value_row", false, 0)
+ 		typeClass.BindTemplateChildFull("delivery_row", false, 0)
+ 		typeClass.BindTemplateChildFull("upstream_row", false, 0)
++		typeClass.BindTemplateChildFull("name_error_button", false, 0)
++		typeClass.BindTemplateChildFull("name_error_label", false, 0)
++		typeClass.BindTemplateChildFull("value_error_button", false, 0)
++		typeClass.BindTemplateChildFull("upstream_error_button", false, 0)
+ 
+ 		objClass := (*gobject.ObjectClass)(unsafe.Pointer(tc))
+ 
+@@ -83,14 +287,29 @@
+ 			parent.InitTemplate()
+ 
+ 			var (
+-				nameRow     adw.EntryRow
+-				valueRow    adw.PasswordEntryRow
+-				deliveryRow adw.ComboRow
+-				upstreamRow adw.EntryRow
++				title         adw.WindowTitle
++				confirmButton gtk.Button
++				nameRow       adw.EntryRow
++				valueRow      adw.PasswordEntryRow
++				deliveryRow   adw.ComboRow
++				upstreamRow   adw.EntryRow
++
++				nameErrorButton     gtk.MenuButton
++				valueErrorButton    gtk.MenuButton
++				upstreamErrorButton gtk.MenuButton
++				nameErrorLabel      gtk.Label
+ 			)
+ 
+ 			parent.Widget.GetTemplateChild(
+ 				gTypeAddTokenDialog,
++				"title",
++			).Cast(&title)
++			parent.Widget.GetTemplateChild(
++				gTypeAddTokenDialog,
++				"confirm_button",
++			).Cast(&confirmButton)
++			parent.Widget.GetTemplateChild(
++				gTypeAddTokenDialog,
+ 				"name_row",
+ 			).Cast(&nameRow)
+ 			parent.Widget.GetTemplateChild(
+@@ -105,14 +324,37 @@ 			parent.Widget.GetTemplateChild(
+ 				gTypeAddTokenDialog,
+ 				"upstream_row",
+ 			).Cast(&upstreamRow)
++			parent.Widget.GetTemplateChild(
++				gTypeAddTokenDialog,
++				"name_error_button",
++			).Cast(&nameErrorButton)
++			parent.Widget.GetTemplateChild(
++				gTypeAddTokenDialog,
++				"name_error_label",
++			).Cast(&nameErrorLabel)
++			parent.Widget.GetTemplateChild(
++				gTypeAddTokenDialog,
++				"value_error_button",
++			).Cast(&valueErrorButton)
++			parent.Widget.GetTemplateChild(
++				gTypeAddTokenDialog,
++				"upstream_error_button",
++			).Cast(&upstreamErrorButton)
+ 
+ 			d := &AddTokenDialog{
+ 				Dialog: parent,
+ 
+-				nameRow:     &nameRow,
+-				valueRow:    &valueRow,
+-				deliveryRow: &deliveryRow,
+-				upstreamRow: &upstreamRow,
++				title:         &title,
++				confirmButton: &confirmButton,
++				nameRow:       &nameRow,
++				valueRow:      &valueRow,
++				deliveryRow:   &deliveryRow,
++				upstreamRow:   &upstreamRow,
++
++				nameErrorButton:     &nameErrorButton,
++				valueErrorButton:    &valueErrorButton,
++				upstreamErrorButton: &upstreamErrorButton,
++				nameErrorLabel:      &nameErrorLabel,
+ 
+ 				callbacks: []interface{}{},
+ 			}
+diff --git a/internal/components/main_window.go b/internal/components/main_window.go
+index 4652ed950d68089d53cf9808671413d90135cb32..bc431f77fb0ecda43d7e9f85f7b7ef0587888f74 100644
+--- a/internal/components/main_window.go
++++ b/internal/components/main_window.go
+@@ -2,6 +2,7 @@ package components
+ 
+ import (
+ 	"context"
++	"fmt"
+ 	"log/slog"
+ 	"path"
+ 	"runtime"
+@@ -135,7 +136,7 @@
+ 	installMachineDialog := NewInstallMachineDialog(window.ctx, window.store, window.log, nil)
+ 	window.installMachineDialog = (*InstallMachineDialog)(unsafe.Pointer(installMachineDialog.Widget.GetData(dataKeyGoInstance)))
+ 
+-	addTokenDialog := NewAddTokenDialog(window.log)
++	addTokenDialog := NewAddTokenDialog(window.ctx, window.store, window.log)
+ 	window.addTokenDialog = (*AddTokenDialog)(unsafe.Pointer(addTokenDialog.Widget.GetData(dataKeyGoInstance)))
+ 
+ 	grantDialog := NewGrantDialog(window.ctx, window.store, window.settings, window.log, window.toast)
+@@ -154,6 +155,37 @@ 	window.createMachineAction = createMachineAction
+ 	window.AddAction(createMachineAction)
+ 
+ 	window.app.SetAccelsForAction("win.newMachine", []string{`<Primary>n`})
++
++	editTokenAction := gio.NewSimpleAction("editToken", glib.NewVariantType("s"))
++	onEditToken := func(_ gio.SimpleAction, parameter uintptr) {
++		if parameter == 0 {
++			return
++		}
++
++		name := (*glib.Variant)(unsafe.Pointer(parameter)).GetString(nil)
++		secret, ok := window.secret(name)
++		if !ok {
++			return
++		}
++
++		window.addTokenDialog.OpenEdit(secret, &window.ApplicationWindow.Widget)
++	}
++	window.callbacks = append(window.callbacks, &onEditToken)
++	editTokenAction.ConnectActivate(&onEditToken)
++	window.AddAction(editTokenAction)
++
++	deleteTokenAction := gio.NewSimpleAction("deleteToken", glib.NewVariantType("s"))
++	onDeleteToken := func(_ gio.SimpleAction, parameter uintptr) {
++		if parameter == 0 {
++			return
++		}
++
++		name := (*glib.Variant)(unsafe.Pointer(parameter)).GetString(nil)
++		window.confirmDeleteToken(name)
++	}
++	window.callbacks = append(window.callbacks, &onDeleteToken)
++	deleteTokenAction.ConnectActivate(&onDeleteToken)
++	window.AddAction(deleteTokenAction)
+ 
+ 	setupNextAction := gio.NewSimpleAction("setupNext", nil)
+ 	onSetupNext := func(gio.SimpleAction, uintptr) {
+@@ -206,6 +238,41 @@
+ 	window.refresh()
+ 
+ 	return v
++}
++
++func (w *MainWindow) confirmDeleteToken(name string) {
++	dialog := adw.NewAlertDialog(
++		L("Delete Token?"),
++		fmt.Sprintf(L("This deletes %s and revokes its grants."), name),
++	)
++	dialog.AddResponse("cancel", L("_Cancel"))
++	dialog.AddResponse("delete", L("_Delete"))
++	dialog.SetResponseAppearance("delete", adw.ResponseDestructiveValue)
++	dialog.SetCloseResponse("cancel")
++
++	var onResponse func(adw.AlertDialog, string)
++	onResponse = func(_ adw.AlertDialog, response string) {
++		if response != "delete" {
++			return
++		}
++
++		if err := w.store.RemoveSecret(w.ctx, name); err != nil {
++			w.log.Error("Could not delete token", "err", err)
++		}
++	}
++	w.callbacks = append(w.callbacks, &onResponse)
++	dialog.ConnectResponse(&onResponse)
++	dialog.Present(&w.ApplicationWindow.Widget)
++}
++
++func (w *MainWindow) secret(name string) (state.Secret, bool) {
++	for _, secret := range w.store.Secrets() {
++		if secret.Name == name {
++			return secret, true
++		}
++	}
++
++	return state.Secret{}, false
+ }
+ 
+ func (w *MainWindow) SetPreferencesAction(action *gio.SimpleAction) {
+diff --git a/internal/components/secrets.go b/internal/components/secrets.go
+index b8c2a062767faabfc88a9b6a4e9b20008513a7dd..97e10ee945090973f7b62ea82cca431763f7c9ba 100644
+--- a/internal/components/secrets.go
++++ b/internal/components/secrets.go
+@@ -215,6 +215,10 @@ 	revokeButton.ConnectClicked(&onRevoke)
+ 	row.AddSuffix(&revokeButton.Widget)
+ 
+ 	if item.kind == secretsRowToken {
++		row.AddSuffix(&newTokenMenuButton(item.title).Widget)
++	}
++
++	if item.kind == secretsRowToken {
+ 		row.AddSuffix(&newRowMenuButton(L("Token Menu")).Widget)
+ 	}
+ 
+@@ -323,3 +327,27 @@ 		&instanceInit,
+ 		0,
+ 	)
+ }
++
++func newTokenMenuButton(name string) *gtk.MenuButton {
++	menu := gio.NewMenu()
++
++	edit := gio.NewMenuItem(L("_Edit Token..."), "win.editToken")
++	edit.SetActionAndTargetValue("win.editToken", glib.NewVariantString(name))
++	menu.AppendItem(edit)
++	edit.Unref()
++
++	remove := gio.NewMenuItem(L("_Delete Token..."), "win.deleteToken")
++	remove.SetActionAndTargetValue("win.deleteToken", glib.NewVariantString(name))
++	menu.AppendItem(remove)
++	remove.Unref()
++
++	button := gtk.NewMenuButton()
++	button.SetIconName("view-more-symbolic")
++	button.SetTooltipText(L("Token Menu"))
++	button.SetValign(gtk.AlignCenterValue)
++	button.SetHasFrame(false)
++	button.SetMenuModel(&menu.MenuModel)
++	menu.Unref()
++
++	return button
++}
+diff --git a/pkg/state/errors.go b/pkg/state/errors.go
+index 7cb8a534b48d76f601dcb2af5f163421e6d75dbc..5664fa123ce60b68a5f6d21091fca42ff77c7f0e 100644
+--- a/pkg/state/errors.go
++++ b/pkg/state/errors.go
+@@ -25,4 +25,11 @@ 	ErrCouldNotFindRequest = errors.New("could not find request")
+ 
+ 	ErrCouldNotAddGrant  = errors.New("could not add grant")
+ 	ErrCouldNotFindGrant = errors.New("could not find grant")
++
++	ErrTokenNameRequired     = errors.New("token name is required")
++	ErrTokenValueRequired    = errors.New("token value is required")
++	ErrTokenUpstreamRequired = errors.New("token upstream URL is required")
++	ErrTokenUpstreamInvalid  = errors.New("token upstream URL is invalid")
++	ErrTokenAlreadyExists    = errors.New("token already exists")
++	ErrCouldNotFindSecret    = errors.New("could not find token")
+ )
+diff --git a/pkg/state/history.go b/pkg/state/history.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..ffe655114792ccc02d5afac8578271bf5c64caa6
+--- /dev/null
++++ b/pkg/state/history.go
+@@ -0,0 +1,31 @@
++package state
++
++import (
++	"context"
++	"time"
++)
++
++type ActionEvent struct {
++	Timestamp time.Time `json:"timestamp"`
++	Action    string    `json:"action"`
++	Target    string    `json:"target,omitempty"`
++}
++
++func (s *Store) History() []ActionEvent {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++
++	events := make([]ActionEvent, len(s.history))
++	copy(events, s.history)
++
++	return events
++}
++
++func (s *Store) recordAction(ctx context.Context, action string, target string) {
++	s.history = append(s.history, ActionEvent{
++		Timestamp: time.Now().UTC(),
++		Action:    action,
++		Target:    target,
++	})
++
++}
+diff --git a/pkg/state/secrets.go b/pkg/state/secrets.go
+index e4412a23aecc982e11c496d28e84232381ddfd23..945d8a3931a70aebade232e2bb6d0d9cc38fed5f 100644
+--- a/pkg/state/secrets.go
++++ b/pkg/state/secrets.go
+@@ -1,8 +1,12 @@
+ package state
+ 
+ import (
++	"context"
++	"net/url"
+ 	"os"
+ 	"path/filepath"
++	"slices"
++	"strings"
+ 
+ 	"github.com/adrg/xdg"
+ )
+@@ -23,15 +27,69 @@ 	GrantKindPGPKey GrantKind = "pgp-key"
+ )
+ 
+ type GrantTarget struct {
+-	Kind    GrantKind
+-	Name    string
+-	Machine string
++	Kind    GrantKind `json:"kind"`
++	Name    string    `json:"name"`
++	Machine string    `json:"machine"`
+ }
+ 
+ type Secret struct {
+ 	Name     string
+ 	Mode     SecretMode
+ 	Upstream string
++	Value    string
++}
++
++type TokenDraft struct {
++	Name     string
++	Mode     SecretMode
++	Upstream string
++	Value    string
++	Existing bool
++}
++
++func (d TokenDraft) Validate(duplicate bool) error {
++	if strings.TrimSpace(d.Name) == "" {
++		return ErrTokenNameRequired
++	}
++
++	if duplicate {
++		return ErrTokenAlreadyExists
++	}
++
++	if !d.Existing && strings.TrimSpace(d.Value) == "" {
++		return ErrTokenValueRequired
++	}
++
++	if d.Mode != SecretModeProxy {
++		return nil
++	}
++
++	if strings.TrimSpace(d.Upstream) == "" {
++		return ErrTokenUpstreamRequired
++	}
++
++	if !ValidUpstream(d.Upstream) {
++		return ErrTokenUpstreamInvalid
++	}
++
++	return nil
++}
++
++func (d TokenDraft) Valid() bool {
++	return d.Validate(false) == nil
++}
++
++func ValidUpstream(raw string) bool {
++	parsed, err := url.Parse(strings.TrimSpace(raw))
++	if err != nil {
++		return false
++	}
++
++	if parsed.Scheme != "http" && parsed.Scheme != "https" {
++		return false
++	}
++
++	return parsed.Host != ""
+ }
+ 
+ type SSHKey struct {
+@@ -64,13 +122,15 @@ // TODO: Remove this mock once actual implementation exists
+ func (s *Store) seedSecrets() {
+ 	s.secrets = []Secret{
+ 		{
+-			Name: "e2e_host_test",
+-			Mode: SecretModeEnvironment,
++			Name:  "e2e_host_test",
++			Mode:  SecretModeEnvironment,
++			Value: "e2e-host-test-value",
+ 		},
+ 		{
+ 			Name:     "stripe-api",
+ 			Mode:     SecretModeProxy,
+ 			Upstream: "https://api.stripe.com",
++			Value:    "stripe-api-value",
+ 		},
+ 	}
+ 
+@@ -99,6 +159,132 @@ 		},
+ 	}
+ }
+ 
++func newTokenDraft(secret Secret, existing bool) TokenDraft {
++	return TokenDraft{
++		Name:     secret.Name,
++		Mode:     secret.Mode,
++		Upstream: secret.Upstream,
++		Value:    secret.Value,
++		Existing: existing,
++	}
++}
++
++func normalizeSecret(secret Secret) Secret {
++	secret.Name = strings.TrimSpace(secret.Name)
++	if secret.Mode == SecretModeProxy {
++		secret.Upstream = strings.TrimSpace(secret.Upstream)
++	} else {
++		secret.Upstream = ""
++	}
++
++	return secret
++}
++
++func (s *Store) AddSecret(ctx context.Context, secret Secret) error {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++
++	secret = normalizeSecret(secret)
++
++	duplicate := slices.ContainsFunc(s.secrets, func(current Secret) bool {
++		return current.Name == secret.Name
++	})
++	if err := newTokenDraft(secret, false).Validate(duplicate); err != nil {
++		return err
++	}
++
++	s.secrets = append(s.secrets, secret)
++
++	if err := s.onChange(ctx); err != nil {
++		return err
++	}
++	s.recordAction(ctx, "tokenAdded", secret.Name)
++
++	return nil
++}
++
++func (s *Store) UpdateSecret(ctx context.Context, name string, secret Secret) error {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++
++	for index, current := range s.secrets {
++		if current.Name != name {
++			continue
++		}
++
++		secret.Name = current.Name
++		if secret.Value == "" {
++			secret.Value = current.Value
++		}
++		if err := newTokenDraft(secret, true).Validate(false); err != nil {
++			return err
++		}
++
++		s.secrets[index] = normalizeSecret(secret)
++
++		if err := s.onChange(ctx); err != nil {
++			return err
++		}
++		s.recordAction(ctx, "tokenUpdated", secret.Name)
++
++		return nil
++	}
++
++	return ErrCouldNotFindSecret
++}
++
++func (s *Store) RemoveSecret(ctx context.Context, name string) error {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++
++	index := slices.IndexFunc(s.secrets, func(secret Secret) bool {
++		return secret.Name == name
++	})
++	if index < 0 {
++		return ErrCouldNotFindSecret
++	}
++
++	for id, target := range s.grantTargets {
++		if target.Kind != GrantKindToken || target.Name != name || s.grantStatuses[id] != GrantStatusActive {
++			continue
++		}
++
++		if err := s.grants[id].Revoke(ctx); err != nil {
++			return err
++		}
++	}
++
++	s.secrets = slices.Delete(s.secrets, index, index+1)
++
++	for id, target := range s.grantTargets {
++		if target.Kind != GrantKindToken || target.Name != name {
++			continue
++		}
++
++		delete(s.grants, id)
++		delete(s.grantStatuses, id)
++		delete(s.grantTargets, id)
++	}
++
++	for id, target := range s.requestTargets {
++		if target.Kind != GrantKindToken || target.Name != name {
++			continue
++		}
++
++		delete(s.requests, id)
++		delete(s.requestStatuses, id)
++		delete(s.requestTargets, id)
++		delete(s.requestExternal, id)
++	}
++
++	if err := s.onChange(ctx); err != nil {
++		return err
++	}
++	s.recordAction(ctx, "tokenDeleted", name)
++
++	return nil
++}
++
+ func (s *Store) Secrets() []Secret {
+ 	s.mu.Lock()
+ 	defer s.mu.Unlock()
+@@ -120,13 +306,6 @@
+ 	return append([]PGPKey(nil), s.pgpKeys...)
+ }
+ 
+-func (s *Store) SecretCount() int {
+-	s.mu.Lock()
+-	defer s.mu.Unlock()
+-
+-	return len(s.secrets) + len(s.sshKeys) + len(s.pgpKeys)
+-}
+-
+ func (s *Store) grantTargetSecretExists(target GrantTarget) bool {
+ 	switch target.Kind {
+ 	case GrantKindToken:
+@@ -151,3 +330,10 @@ 	}
+ 
+ 	return false
+ }
++
++func (s *Store) SecretCount() int {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++
++	return len(s.secrets) + len(s.sshKeys) + len(s.pgpKeys)
++}
+diff --git a/pkg/state/secrets_test.go b/pkg/state/secrets_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..23e75d426c5bf4fd0fd934ca9186f7a8c10b5f36
+--- /dev/null
++++ b/pkg/state/secrets_test.go
+@@ -0,0 +1,49 @@
++package state
++
++import (
++	"context"
++	"testing"
++	"time"
++
++	"github.com/stretchr/testify/require"
++)
++
++func TestTokenDraftValidate(t *testing.T) {
++	for _, tt := range []struct {
++		name      string
++		draft     TokenDraft
++		duplicate bool
++		want      error
++	}{
++		{name: "valid environment token", draft: TokenDraft{Name: "token", Value: "value"}},
++		{name: "name required", draft: TokenDraft{Value: "value"}, want: ErrTokenNameRequired},
++		{name: "duplicate name", draft: TokenDraft{Name: "token", Value: "value"}, duplicate: true, want: ErrTokenAlreadyExists},
++		{name: "value required", draft: TokenDraft{Name: "token"}, want: ErrTokenValueRequired},
++		{name: "existing token keeps value", draft: TokenDraft{Name: "token", Existing: true}},
++		{name: "proxy upstream required", draft: TokenDraft{Name: "token", Mode: SecretModeProxy, Value: "value"}, want: ErrTokenUpstreamRequired},
++		{name: "proxy upstream needs host", draft: TokenDraft{Name: "token", Mode: SecretModeProxy, Value: "value", Upstream: "https://"}, want: ErrTokenUpstreamInvalid},
++		{name: "proxy upstream", draft: TokenDraft{Name: "token", Mode: SecretModeProxy, Value: "value", Upstream: "https://example.com"}},
++	} {
++		t.Run(tt.name, func(t *testing.T) {
++			require.ErrorIs(t, tt.draft.Validate(tt.duplicate), tt.want)
++		})
++	}
++}
++
++func TestStoreRemoveSecretRevokesOnlyItsGrants(t *testing.T) {
++	s := newTestingStore(t, func(_ context.Context) (bool, error) { return false, nil })
++	addInstalledTestingMachine(t, s, "m1")
++
++	tokenTarget := GrantTarget{Kind: GrantKindToken, Name: "e2e_host_test", Machine: "m1"}
++	otherTarget := GrantTarget{Kind: GrantKindToken, Name: "stripe-api", Machine: "m1"}
++	for _, target := range []GrantTarget{tokenTarget, otherTarget} {
++		_, _, err := s.GrantAccess(t.Context(), target, 1, time.Now().Add(time.Hour), false)
++		require.NoError(t, err)
++	}
++
++	require.NoError(t, s.RemoveSecret(t.Context(), "e2e_host_test"))
++
++	require.Empty(t, s.ActiveGrantTargets(GrantKindToken, "e2e_host_test"))
++	require.Equal(t, []string{"m1"}, s.ActiveGrantTargets(GrantKindToken, "stripe-api"))
++	require.ErrorIs(t, s.RemoveSecret(t.Context(), "e2e_host_test"), ErrCouldNotFindSecret)
++}
+diff --git a/pkg/state/store.go b/pkg/state/store.go
+index 691d03703b39e03266a2ff32842f346c76ab3b9a..304c621502f329b073dca43c91b4381c1744c286 100644
+--- a/pkg/state/store.go
++++ b/pkg/state/store.go
+@@ -90,6 +90,7 @@
+ 	requestTargets  map[string]GrantTarget
+ 	grantTargets    map[string]GrantTarget
+ 	requestExternal map[string]bool
++	history         []ActionEvent
+ 
+ 	secrets []Secret
+ 	sshKeys []SSHKey
+
