@@ -1,0 +1,289 @@
+From d53ba7c8b74937941016b97a3041c16bfc9589ff Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Tue, 01 Dec 2026 11:47:41 +0100
+Subject: [PATCH] feat: Add a default grant duration preference
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/assets/resources/index.go b/assets/resources/index.go
+index ecfcfc08043c954f6eb7b0b27c5c6318bfaadafd..c0bc5feb689549d855e495af2d824b8d205b7f46 100644
+--- a/assets/resources/index.go
++++ b/assets/resources/index.go
+@@ -16,6 +16,7 @@ 	AppVersion = "0.1.0"
+ 
+ 	SchemaOnboardedKey = "onboarded"
+ 
++	SchemaGrantDurationKey      = "grant-duration"
+ 	SchemaMachinesFolderKey     = "machines-folder"
+ 	SchemaHostMachinesFolderKey = "host-machines-folder"
+ 	SchemaSSHAgentSocketsKey    = "ssh-agent-sockets"
+diff --git a/assets/resources/index.gschema.xml b/assets/resources/index.gschema.xml
+index 2583d1bf12f457a7ebf6db9efd5ea340eeb14579..2bcc52004236d2f710cd8d8cff8af3e6b4700aa8 100644
+--- a/assets/resources/index.gschema.xml
++++ b/assets/resources/index.gschema.xml
+@@ -1,10 +1,24 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <schemalist gettext-domain="phial">
++    <enum id="com.pojtinger.felicitas.Phial.GrantExpiry">
++        <value nick="fifteen-minutes" value="0"/>
++        <value nick="one-hour" value="1"/>
++        <value nick="four-hours" value="2"/>
++        <value nick="one-day" value="3"/>
++        <value nick="one-week" value="4"/>
++        <value nick="thirty-days" value="5"/>
++        <value nick="no-expiry" value="6"/>
++    </enum>
+     <schema id="com.pojtinger.felicitas.Phial" path="/com/pojtinger/felicitas/Phial/">
+         <key name="onboarded" type="b">
+             <default>false</default>
+             <summary>Onboarded</summary>
+             <description>Whether the setup wizard completed</description>
++        </key>
++        <key name="grant-duration" enum="com.pojtinger.felicitas.Phial.GrantExpiry">
++            <default>"one-hour"</default>
++            <summary>Default grant duration</summary>
++            <description>Default expiry of a new grant</description>
+         </key>
+         <key name="machines-folder" type="s">
+             <default>""</default>
+diff --git a/assets/resources/preferences-dialog.blp b/assets/resources/preferences-dialog.blp
+index 5210f1b1fbe72035be5c28a1b2788844159e0393..4265c24aa4c1c6577945068d1dcefba3f50ed50e 100644
+--- a/assets/resources/preferences-dialog.blp
++++ b/assets/resources/preferences-dialog.blp
+@@ -15,5 +15,13 @@   Adw.PreferencesPage secrets_page {
+     name: "secrets";
+     title: _("Secrets");
+     icon-name: "dialog-password-symbolic";
++
++    Adw.PreferencesGroup {
++      title: _("Grants");
++
++      Adw.ComboRow default_grant_duration_row {
++        title: _("Default duration");
++      }
++    }
+   }
+ }
+diff --git a/internal/components/grant_dialog.go b/internal/components/grant_dialog.go
+index e4ee8c90f993ca3774603a8b6af062aba2948167..3afe4c6760dbc9ffcb2ad1ef000c33f60664a484 100644
+--- a/internal/components/grant_dialog.go
++++ b/internal/components/grant_dialog.go
+@@ -13,6 +13,7 @@ 	"codeberg.org/pojntfx/phial/assets/resources"
+ 	"codeberg.org/pojntfx/phial/pkg/state"
+ 	"codeberg.org/puregotk/puregotk/v4/adw"
+ 	"codeberg.org/puregotk/puregotk/v4/gdk"
++	"codeberg.org/puregotk/puregotk/v4/gio"
+ 	"codeberg.org/puregotk/puregotk/v4/glib"
+ 	"codeberg.org/puregotk/puregotk/v4/gobject"
+ 	"codeberg.org/puregotk/puregotk/v4/gtk"
+@@ -28,6 +29,7 @@ 	adw.Dialog
+ 
+ 	ctx      context.Context
+ 	store    *state.Store
++	settings *gio.Settings
+ 	log      *slog.Logger
+ 	onNotice func(string)
+ 
+@@ -52,7 +54,7 @@ 	callbacks         []interface{}
+ 	manageCallbacks   []interface{}
+ }
+ 
+-func NewGrantDialog(ctx context.Context, store *state.Store, log *slog.Logger, onNotice func(string)) GrantDialog {
++func NewGrantDialog(ctx context.Context, store *state.Store, settings *gio.Settings, log *slog.Logger, onNotice func(string)) GrantDialog {
+ 	obj := gobject.NewObject(gTypeGrantDialog, "css-name")
+ 	gobject.IncreaseRef(obj.GoPointer())
+ 
+@@ -122,24 +124,10 @@
+ 	return v
+ }
+ 
+-type grantExpiryOption struct {
+-	label    string
+-	duration time.Duration
+-}
+-
+-func grantExpiryOptions() []grantExpiryOption {
+-	return []grantExpiryOption{
+-		{label: L("15 minutes"), duration: 15 * time.Minute},
+-		{label: L("1 hour"), duration: time.Hour},
+-		{label: L("4 hours"), duration: 4 * time.Hour},
+-		{label: L("1 day"), duration: 24 * time.Hour},
+-		{label: L("1 week"), duration: 7 * 24 * time.Hour},
+-		{label: L("30 days"), duration: 30 * 24 * time.Hour},
+-		{label: L("No expiry")},
+-	}
+-}
+ 
+ func (w *GrantDialog) Open(kind state.GrantKind, name string, parent *gtk.Widget) {
++	w.Dialog.SetContentHeight(-1)
++	w.expiryRow.SetSelected(grantExpiryIndex(state.GrantExpiry(w.settings.GetString(resources.SchemaGrantDurationKey))))
+ 	w.kind = kind
+ 	w.name = name
+ 	w.managing = false
+diff --git a/internal/components/grant_durations.go b/internal/components/grant_durations.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..f32e323ed2e0667e90e9f085636f5f1f1b091c77
+--- /dev/null
++++ b/internal/components/grant_durations.go
+@@ -0,0 +1,57 @@
++package components
++
++import (
++	"time"
++
++	"codeberg.org/pojntfx/phial/pkg/state"
++	"codeberg.org/puregotk/puregotk/v4/gio"
++	"codeberg.org/puregotk/puregotk/v4/gtk"
++	. "github.com/pojntfx/go-gettext/pkg/i18n"
++)
++
++type grantExpiryOption struct {
++	expiry   state.GrantExpiry
++	duration time.Duration
++	label    string
++}
++
++func grantExpiryOptions() []grantExpiryOption {
++	return []grantExpiryOption{
++		{expiry: state.GrantExpiryFifteenMinutes, duration: 15 * time.Minute, label: L("15 minutes")},
++		{expiry: state.GrantExpiryOneHour, duration: time.Hour, label: L("1 hour")},
++		{expiry: state.GrantExpiryFourHours, duration: 4 * time.Hour, label: L("4 hours")},
++		{expiry: state.GrantExpiryOneDay, duration: 24 * time.Hour, label: L("1 day")},
++		{expiry: state.GrantExpiryOneWeek, duration: 7 * 24 * time.Hour, label: L("1 week")},
++		{expiry: state.GrantExpiryThirtyDays, duration: 30 * 24 * time.Hour, label: L("30 days")},
++		{expiry: state.GrantExpiryNone, label: L("No expiry")},
++	}
++}
++
++func newGrantExpiryModel() gio.ListModel {
++	options := grantExpiryOptions()
++	labels := make([]string, len(options))
++	for index, option := range options {
++		labels[index] = option.label
++	}
++
++	return gtk.NewStringList(labels)
++}
++
++func grantExpiryOptionAt(selected uint32) grantExpiryOption {
++	options := grantExpiryOptions()
++	if int(selected) >= len(options) {
++		return options[1]
++	}
++
++	return options[selected]
++}
++
++func grantExpiryIndex(expiry state.GrantExpiry) uint32 {
++	for index, option := range grantExpiryOptions() {
++		if option.expiry == expiry {
++			return uint32(index)
++		}
++	}
++
++	return 1
++}
+diff --git a/internal/components/main_window.go b/internal/components/main_window.go
+index b7b64b1648ee29213881071a3f3f59c637df2d41..4652ed950d68089d53cf9808671413d90135cb32 100644
+--- a/internal/components/main_window.go
++++ b/internal/components/main_window.go
+@@ -138,7 +138,7 @@
+ 	addTokenDialog := NewAddTokenDialog(window.log)
+ 	window.addTokenDialog = (*AddTokenDialog)(unsafe.Pointer(addTokenDialog.Widget.GetData(dataKeyGoInstance)))
+ 
+-	grantDialog := NewGrantDialog(window.ctx, window.store, window.log, window.toast)
++	grantDialog := NewGrantDialog(window.ctx, window.store, window.settings, window.log, window.toast)
+ 	window.grantDialog = (*GrantDialog)(unsafe.Pointer(grantDialog.Widget.GetData(dataKeyGoInstance)))
+ 
+ 	createMachineAction := gio.NewSimpleAction("newMachine", nil)
+diff --git a/internal/components/preferences_dialog.go b/internal/components/preferences_dialog.go
+index 899271237f7c205ed64a6c704786f1854634b255..eef8aab0ab56a9b4a579f4f3f21159c2593faa4a 100644
+--- a/internal/components/preferences_dialog.go
++++ b/internal/components/preferences_dialog.go
+@@ -30,6 +30,8 @@ 	store *state.Store
+ 
+ 	parent *gtk.Widget
+ 
++	defaultGrantDurationRow *adw.ComboRow
++
+ 	machinesPage *adw.PreferencesPage
+ 	secretsPage  *adw.PreferencesPage
+ 
+@@ -52,6 +54,17 @@ 	dialog.settings = settings
+ 	dialog.log = log
+ 	dialog.store = store
+ 	dialog.parent = parent
++
++	dialog.defaultGrantDurationRow.SetModel(newGrantExpiryModel())
++
++	onDefaultGrantDurationChanged := func(gobject.Object, uintptr) {
++		option := grantExpiryOptionAt(dialog.defaultGrantDurationRow.GetSelected())
++		if !dialog.settings.SetString(resources.SchemaGrantDurationKey, string(option.expiry)) {
++			dialog.log.Error("Could not write default grant duration setting")
++		}
++	}
++	dialog.callbacks = append(dialog.callbacks, &onDefaultGrantDurationChanged)
++	dialog.defaultGrantDurationRow.ConnectNotify(&onDefaultGrantDurationChanged)
+ 
+ 	machinesPreferences := NewMachinesPreferences(
+ 		dialog.parent,
+@@ -126,6 +139,7 @@ func init() {
+ 	var classInit gobject.ClassInitFunc = func(tc *gobject.TypeClass, u uintptr) {
+ 		typeClass := (*gtk.WidgetClass)(unsafe.Pointer(tc))
+ 		typeClass.SetTemplateFromResource(resources.ResourcePreferencesDialogUIPath)
++		typeClass.BindTemplateChildFull("default_grant_duration_row", false, 0)
+ 		typeClass.BindTemplateChildFull("machines_page", false, 0)
+ 		typeClass.BindTemplateChildFull("secrets_page", false, 0)
+ 
+@@ -141,12 +155,17 @@
+ 			parent.InitTemplate()
+ 
+ 			var (
+-				machinesPage adw.PreferencesPage
++				defaultGrantDurationRow adw.ComboRow
++				machinesPage            adw.PreferencesPage
+ 				secretsPage  adw.PreferencesPage
+ 			)
+ 
+ 			parent.Widget.GetTemplateChild(
+ 				gTypePreferencesDialog,
++				"default_grant_duration_row",
++			).Cast(&defaultGrantDurationRow)
++			parent.Widget.GetTemplateChild(
++				gTypePreferencesDialog,
+ 				"machines_page",
+ 			).Cast(&machinesPage)
+ 			parent.Widget.GetTemplateChild(
+@@ -156,6 +175,8 @@ 			).Cast(&secretsPage)
+ 
+ 			w := &PreferencesDialog{
+ 				PreferencesDialog: parent,
++
++				defaultGrantDurationRow: &defaultGrantDurationRow,
+ 
+ 				machinesPage: &machinesPage,
+ 				secretsPage:  &secretsPage,
+diff --git a/pkg/state/constants.go b/pkg/state/constants.go
+index 03d37f3526fc37950f97da243f97071a9743f908..622b8dc938d066c5017a1f6897d5caad2b65f588 100644
+--- a/pkg/state/constants.go
++++ b/pkg/state/constants.go
+@@ -4,6 +4,18 @@ import (
+ 	"time"
+ )
+ 
++type GrantExpiry string
++
++const (
++	GrantExpiryFifteenMinutes GrantExpiry = "fifteen-minutes"
++	GrantExpiryOneHour        GrantExpiry = "one-hour"
++	GrantExpiryFourHours      GrantExpiry = "four-hours"
++	GrantExpiryOneDay         GrantExpiry = "one-day"
++	GrantExpiryOneWeek        GrantExpiry = "one-week"
++	GrantExpiryThirtyDays     GrantExpiry = "thirty-days"
++	GrantExpiryNone           GrantExpiry = "no-expiry"
++)
++
+ type sessionState string
+ 
+ const (
+
