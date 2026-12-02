@@ -1,0 +1,91 @@
+From b60475b1d5f0e4fd39337e6e8d9196678c3a0918 Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Wed, 02 Dec 2026 11:38:41 +0100
+Subject: [PATCH] feat: Open machine logs in the text editor
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/internal/components/main_window.go b/internal/components/main_window.go
+index 5db9ea1d9669e1b32f76a4a10582d6aab87cca76..c2ca50301e52eb666a769defcd88c41a1ddc044c 100644
+--- a/internal/components/main_window.go
++++ b/internal/components/main_window.go
+@@ -4,6 +4,7 @@ import (
+ 	"context"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"path"
+ 	"runtime"
+ 	"strconv"
+@@ -75,6 +76,7 @@
+ 	installMachineDialog  *InstallMachineDialog
+ 	machineSettingsDialog *MachineSettingsDialog
+ 	editMachineAction     *gio.SimpleAction
++	machineLogsAction     *gio.SimpleAction
+ 
+ 	addTokenDialog *AddTokenDialog
+ 	grantDialog    *GrantDialog
+@@ -156,6 +158,21 @@ 	editMachineAction.ConnectActivate(&onEditMachine)
+ 	editMachineAction.SetEnabled(false)
+ 	window.editMachineAction = editMachineAction
+ 	window.AddAction(editMachineAction)
++
++	machineLogsAction := gio.NewSimpleAction("machineLogs", nil)
++	onMachineLogs := func(gio.SimpleAction, uintptr) {
++		window.withCurrentMachine(func(info state.MachineInfo) {
++			if err := window.openMachineLog(info.Name); err != nil {
++				window.log.Error("Could not open the log", "err", err)
++				window.toast(L("Could not open the log"))
++			}
++		})
++	}
++	window.callbacks = append(window.callbacks, &onMachineLogs)
++	machineLogsAction.ConnectActivate(&onMachineLogs)
++	machineLogsAction.SetEnabled(false)
++	window.machineLogsAction = machineLogsAction
++	window.AddAction(machineLogsAction)
+ 
+ 	addTokenDialog := NewAddTokenDialog(window.ctx, window.store, window.log)
+ 	window.addTokenDialog = (*AddTokenDialog)(unsafe.Pointer(addTokenDialog.Widget.GetData(dataKeyGoInstance)))
+@@ -462,14 +479,39 @@ 	return w.machineInfo(path.Base(w.currentPage))
+ }
+ 
+ func (w *MainWindow) refreshMachineActions() {
+-	w.editMachineAction.SetEnabled(false)
++	for _, action := range []*gio.SimpleAction{
++		w.machineLogsAction,
++		w.editMachineAction,
++	} {
++		action.SetEnabled(false)
++	}
+ 
+ 	info, ok := w.currentMachine()
+ 	if !ok {
+ 		return
+ 	}
+ 
++	w.machineLogsAction.SetEnabled(info.Status != state.MachineStatusNotInstalled)
+ 	w.editMachineAction.SetEnabled(machineConfigurationEditable(info.Status))
++}
++
++func (w *MainWindow) openMachineLog(name string) error {
++	file, err := os.CreateTemp("", "phial-logs-*.log")
++	if err != nil {
++		return err
++	}
++	defer file.Close()
++
++	path := file.Name()
++
++	// TODO: Remove this mock once actual implementation exists
++	log := slog.New(slog.NewTextHandler(file, &slog.HandlerOptions{Level: slog.LevelInfo}))
++	log.Info("machine ready", "machine", name)
++	log.Info("guest agent connected", "machine", name)
++
++	_, err = gio.AppInfoLaunchDefaultForUri("file://"+path, nil)
++
++	return err
+ }
+ 
+ func (w *MainWindow) machineUpdated(oldName, newName string) {
+
