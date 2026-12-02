@@ -1,0 +1,577 @@
+From 9af8b526a7860590710744e4febdd90fc298fa94 Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Wed, 02 Dec 2026 12:12:01 +0100
+Subject: [PATCH] feat: Add the serial console access dialog
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/assets/resources/index.go b/assets/resources/index.go
+index 65d5876e4b202c0f10c63d436a28eec494d3d84d..8e0b5ef643c51056cb09dd689247a76eaaf755af 100644
+--- a/assets/resources/index.go
++++ b/assets/resources/index.go
+@@ -46,6 +46,7 @@ 	ResourceMachinePageUIPath           = path.Join(AppPath, "machine-page.ui")
+ 	ResourceAddTokenDialogUIPath        = path.Join(AppPath, "add-token-dialog.ui")
+ 	ResourceGrantDialogUIPath           = path.Join(AppPath, "grant-dialog.ui")
+ 	ResourceRemoteDesktopDialogUIPath   = path.Join(AppPath, "remote-desktop-dialog.ui")
++	ResourceSerialConsoleDialogUIPath   = path.Join(AppPath, "serial-console-dialog.ui")
+ 	ResourceShortcutsDialogUIPath       = path.Join(AppPath, "shortcuts-dialog.ui")
+ 	ResourceMetainfoPath                = path.Join(AppPath, "metainfo.xml")
+ 	ResourceIconPath                    = path.Join(AppPath, "icon.svg")
+diff --git a/assets/resources/index.gresource.xml b/assets/resources/index.gresource.xml
+index b7396964329295c3abeb8217b2cc054e65dbf0d5..902bd089f59641e198a3bb9f38097388f9f86c15 100644
+--- a/assets/resources/index.gresource.xml
++++ b/assets/resources/index.gresource.xml
+@@ -11,6 +11,7 @@         <file>machine-page.ui</file>
+         <file>add-token-dialog.ui</file>
+         <file>grant-dialog.ui</file>
+         <file>remote-desktop-dialog.ui</file>
++        <file>serial-console-dialog.ui</file>
+         <file>shortcuts-dialog.ui</file>
+         <file>style.css</file>
+         <file>metainfo.xml</file>
+diff --git a/assets/resources/machine-page.blp b/assets/resources/machine-page.blp
+index dbdc701b7a9e4aeb04a0d81a281d19e5815ff008..dbf14dc14b41e58830e6a9fac78a0fd642aa5dc3 100644
+--- a/assets/resources/machine-page.blp
++++ b/assets/resources/machine-page.blp
+@@ -295,9 +295,10 @@                 icon-name: "go-next-symbolic";
+               }
+             }
+ 
+-            Adw.ActionRow {
++            Adw.ActionRow serial_console_row {
+               title: _("Serial Console");
+               sensitive: false;
++              activatable: true;
+ 
+               [suffix]
+               Image {
+diff --git a/assets/resources/serial-console-dialog.blp b/assets/resources/serial-console-dialog.blp
+new file mode 100644
+index 0000000000000000000000000000000000000000..96d3ecd2dfac57654d721ac8422f5bd19b8662e4
+--- /dev/null
++++ b/assets/resources/serial-console-dialog.blp
+@@ -0,0 +1,94 @@
++using Gtk 4.0;
++using Adw 1;
++
++template $PhialSerialConsoleDialog: Adw.Dialog {
++  title: _("Serial Console");
++  presentation-mode: auto;
++  content-width: 360;
++  content-height: -1;
++  follows-content-size: false;
++
++  child: Adw.ToolbarView {
++    [top]
++    Adw.HeaderBar {
++      title-widget: Adw.WindowTitle serial_console_title {
++        title: _("Serial Console");
++      };
++    }
++
++    content: Adw.PreferencesPage {
++      Adw.PreferencesGroup command_group {
++        title: _("Command");
++
++        Adw.EntryRow command_row {
++          title: _("Command");
++          editable: false;
++          show-apply-button: false;
++          styles [
++            "monospace",
++          ]
++        }
++
++        Adw.ButtonRow copy_command_button {
++          title: _("_Copy Command");
++          use-underline: true;
++        }
++      }
++
++      Adw.PreferencesGroup credentials_group {
++        title: _("Credentials");
++
++        Adw.EntryRow user_row {
++          title: _("User");
++          editable: false;
++          show-apply-button: false;
++
++          [suffix]
++          Button copy_user_button {
++            icon-name: "edit-copy-symbolic";
++            tooltip-text: _("Copy User");
++            valign: center;
++            styles [
++              "flat",
++            ]
++          }
++        }
++
++        Adw.PasswordEntryRow password_row {
++          title: _("Password");
++          editable: false;
++          show-apply-button: false;
++
++          [suffix]
++          Button copy_password_button {
++            icon-name: "edit-copy-symbolic";
++            tooltip-text: _("Copy Password");
++            valign: center;
++            styles [
++              "flat",
++            ]
++          }
++        }
++      }
++
++      Adw.PreferencesGroup reference_group {
++
++        Adw.EntryRow socket_row {
++          title: _("Socket on This Host");
++          editable: false;
++          show-apply-button: false;
++
++          [suffix]
++          Button copy_socket_button {
++            icon-name: "edit-copy-symbolic";
++            tooltip-text: _("Copy Socket Path");
++            valign: center;
++            styles [
++              "flat",
++            ]
++          }
++        }
++      }
++    };
++  };
++}
+diff --git a/internal/components/machine_page.go b/internal/components/machine_page.go
+index 826665e3de68add02b3e4a2fa499824a835cc5c2..f6825e381ba5142ecb73c636ed1e7954e98c7a6a 100644
+--- a/internal/components/machine_page.go
++++ b/internal/components/machine_page.go
+@@ -59,6 +59,7 @@ 	OnCancelInstall func(name string)
+ 	OnStart         func(name string)
+ 	OnStop          func(name string)
+ 	OnRemoteDesktop func(name string)
++	OnSerialConsole func(name string)
+ }
+ 
+ type MachinePage struct {
+@@ -96,6 +97,7 @@ 	installGroup        *adw.PreferencesGroup
+ 	installStepModel    *gio.ListStore
+ 
+ 	remoteDesktopRow *adw.ActionRow
++	serialConsoleRow *adw.ActionRow
+ 
+ 	callbacks []interface{}
+ }
+@@ -171,6 +173,14 @@ 	}
+ 	page.callbacks = append(page.callbacks, &onRemoteDesktop)
+ 	page.remoteDesktopRow.ConnectActivated(&onRemoteDesktop)
+ 
++	onSerialConsole := func(adw.ActionRow) {
++		if page.actions.OnSerialConsole != nil {
++			page.actions.OnSerialConsole(page.machineName)
++		}
++	}
++	page.callbacks = append(page.callbacks, &onSerialConsole)
++	page.serialConsoleRow.ConnectActivated(&onSerialConsole)
++
+ 	page.buildInstallSteps()
+ 	page.Refresh(info)
+ 
+@@ -287,6 +297,7 @@ }
+ 
+ func (p *MachinePage) refreshAccess(info state.MachineInfo) {
+ 	p.remoteDesktopRow.SetSensitive(info.Access.OpenRemoteDesktop)
++	p.serialConsoleRow.SetSensitive(info.Access.OpenSerialConsole)
+ }
+ 
+ func machineConfigurationEditable(status state.MachineStatus) bool {
+@@ -613,6 +624,7 @@ 		typeClass.BindTemplateChildFull("busy_indicator", false, 0)
+ 		typeClass.BindTemplateChildFull("busy_indicator_label", false, 0)
+ 		typeClass.BindTemplateChildFull("install_group", false, 0)
+ 		typeClass.BindTemplateChildFull("remote_desktop_row", false, 0)
++		typeClass.BindTemplateChildFull("serial_console_row", false, 0)
+ 
+ 		objClass := (*gobject.ObjectClass)(unsafe.Pointer(tc))
+ 
+@@ -648,6 +660,7 @@ 				busyIndicator       gtk.Button
+ 				busyIndicatorLabel  gtk.Label
+ 				installGroup        adw.PreferencesGroup
+ 				remoteDesktopRow    adw.ActionRow
++				serialConsoleRow    adw.ActionRow
+ 			)
+ 
+ 			parent.Widget.GetTemplateChild(
+@@ -738,6 +751,10 @@ 			parent.Widget.GetTemplateChild(
+ 				gTypeMachinePage,
+ 				"remote_desktop_row",
+ 			).Cast(&remoteDesktopRow)
++			parent.Widget.GetTemplateChild(
++				gTypeMachinePage,
++				"serial_console_row",
++			).Cast(&serialConsoleRow)
+ 
+ 			p := &MachinePage{
+ 				NavigationPage: parent,
+@@ -765,6 +782,7 @@ 				busyIndicatorLabel:  &busyIndicatorLabel,
+ 				installGroup:        &installGroup,
+ 
+ 				remoteDesktopRow: &remoteDesktopRow,
++				serialConsoleRow: &serialConsoleRow,
+ 
+ 				callbacks: []interface{}{},
+ 			}
+diff --git a/internal/components/main_window.go b/internal/components/main_window.go
+index 4cf2f24ca7d489f6cae68b6612a4137ba2ca8a4e..031c47bd016a1a398d6b8a3be3b4790d2bdd8504 100644
+--- a/internal/components/main_window.go
++++ b/internal/components/main_window.go
+@@ -78,10 +78,12 @@ 	machineSettingsDialog *MachineSettingsDialog
+ 	editMachineAction     *gio.SimpleAction
+ 	machineLogsAction     *gio.SimpleAction
+ 	remoteDesktopAction   *gio.SimpleAction
++	serialConsoleAction   *gio.SimpleAction
+ 
+ 	addTokenDialog      *AddTokenDialog
+ 	grantDialog         *GrantDialog
+ 	remoteDesktopDialog *RemoteDesktopDialog
++	serialConsoleDialog *SerialConsoleDialog
+ 
+ 	preferencesAction *gio.SimpleAction
+ 
+@@ -188,6 +190,18 @@ 	remoteDesktopAction.SetEnabled(false)
+ 	window.remoteDesktopAction = remoteDesktopAction
+ 	window.AddAction(remoteDesktopAction)
+ 
++	serialConsoleAction := gio.NewSimpleAction("serialConsole", nil)
++	onSerialConsole := func(gio.SimpleAction, uintptr) {
++		window.withCurrentMachine(func(info state.MachineInfo) {
++			window.serialConsoleDialog.Open(info.Name, window.machinesFolder(), &window.ApplicationWindow.Widget)
++		})
++	}
++	window.callbacks = append(window.callbacks, &onSerialConsole)
++	serialConsoleAction.ConnectActivate(&onSerialConsole)
++	serialConsoleAction.SetEnabled(false)
++	window.serialConsoleAction = serialConsoleAction
++	window.AddAction(serialConsoleAction)
++
+ 	addTokenDialog := NewAddTokenDialog(window.ctx, window.store, window.log)
+ 	window.addTokenDialog = (*AddTokenDialog)(unsafe.Pointer(addTokenDialog.Widget.GetData(dataKeyGoInstance)))
+ 
+@@ -196,6 +210,9 @@ 	window.grantDialog = (*GrantDialog)(unsafe.Pointer(grantDialog.Widget.GetData(dataKeyGoInstance)))
+ 
+ 	remoteDesktopDialog := NewRemoteDesktopDialog(window.log, window.toast)
+ 	window.remoteDesktopDialog = (*RemoteDesktopDialog)(unsafe.Pointer(remoteDesktopDialog.Widget.GetData(dataKeyGoInstance)))
++
++	serialConsoleDialog := NewSerialConsoleDialog(window.log, window.toast)
++	window.serialConsoleDialog = (*SerialConsoleDialog)(unsafe.Pointer(serialConsoleDialog.Widget.GetData(dataKeyGoInstance)))
+ 
+ 	createMachineAction := gio.NewSimpleAction("newMachine", nil)
+ 	onCreateMachine := func(gio.SimpleAction, uintptr) {
+@@ -500,6 +517,7 @@ 	for _, action := range []*gio.SimpleAction{
+ 		w.machineLogsAction,
+ 		w.editMachineAction,
+ 		w.remoteDesktopAction,
++		w.serialConsoleAction,
+ 	} {
+ 		action.SetEnabled(false)
+ 	}
+@@ -512,6 +530,7 @@
+ 	w.machineLogsAction.SetEnabled(info.Status != state.MachineStatusNotInstalled)
+ 	w.editMachineAction.SetEnabled(machineConfigurationEditable(info.Status))
+ 	w.remoteDesktopAction.SetEnabled(info.Access.OpenRemoteDesktop)
++	w.serialConsoleAction.SetEnabled(info.Access.OpenSerialConsole)
+ }
+ 
+ func (w *MainWindow) openMachineLog(name string) error {
+@@ -786,6 +805,10 @@ 				}
+ 
+ 				if w.remoteDesktopDialog != nil {
+ 					w.remoteDesktopDialog.Widget.Object.Unref()
++				}
++
++				if w.serialConsoleDialog != nil {
++					w.serialConsoleDialog.Widget.Object.Unref()
+ 				}
+ 
+ 				pinner.Unpin()
+diff --git a/internal/components/serial_console_dialog.go b/internal/components/serial_console_dialog.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..df8da26886cfe4bd3929fef5b2b4ddd6d59cdad5
+--- /dev/null
++++ b/internal/components/serial_console_dialog.go
+@@ -0,0 +1,201 @@
++package components
++
++import (
++	"log/slog"
++	"path/filepath"
++	"runtime"
++	"unsafe"
++
++	"codeberg.org/pojntfx/phial/assets/resources"
++	"codeberg.org/puregotk/puregotk/v4/adw"
++	"codeberg.org/puregotk/puregotk/v4/glib"
++	"codeberg.org/puregotk/puregotk/v4/gobject"
++	"codeberg.org/puregotk/puregotk/v4/gtk"
++	. "github.com/pojntfx/go-gettext/pkg/i18n"
++)
++
++var gTypeSerialConsoleDialog gobject.Type
++
++type SerialConsoleDialog struct {
++	adw.Dialog
++
++	log      *slog.Logger
++	onNotice func(string)
++
++	title       *adw.WindowTitle
++	commandRow  *adw.EntryRow
++	userRow     *adw.EntryRow
++	passwordRow *adw.PasswordEntryRow
++	socketRow   *adw.EntryRow
++
++	copyCommandButton  *adw.ButtonRow
++	copyUserButton     *gtk.Button
++	copyPasswordButton *gtk.Button
++	copySocketButton   *gtk.Button
++
++	callbacks []interface{}
++}
++
++func NewSerialConsoleDialog(log *slog.Logger, onNotice func(string)) SerialConsoleDialog {
++	obj := gobject.NewObject(gTypeSerialConsoleDialog, "css-name")
++	gobject.IncreaseRef(obj.GoPointer())
++
++	var v SerialConsoleDialog
++	obj.Cast(&v)
++
++	dialog := (*SerialConsoleDialog)(unsafe.Pointer(obj.GetData(dataKeyGoInstance)))
++	dialog.log = log
++	dialog.onNotice = onNotice
++
++	onCopyCommand := func(adw.ButtonRow) {
++		dialog.copy(dialog.commandRow.GetText(), L("Command copied"))
++	}
++	dialog.callbacks = append(dialog.callbacks, &onCopyCommand)
++	dialog.copyCommandButton.ConnectActivated(&onCopyCommand)
++
++	onCopyUser := func(gtk.Button) {
++		dialog.copy(dialog.userRow.GetText(), L("User copied"))
++	}
++	dialog.callbacks = append(dialog.callbacks, &onCopyUser)
++	dialog.copyUserButton.ConnectClicked(&onCopyUser)
++
++	onCopyPassword := func(gtk.Button) {
++		dialog.copy(dialog.passwordRow.GetText(), L("Password copied"))
++	}
++	dialog.callbacks = append(dialog.callbacks, &onCopyPassword)
++	dialog.copyPasswordButton.ConnectClicked(&onCopyPassword)
++
++	onCopySocket := func(gtk.Button) {
++		dialog.copy(dialog.socketRow.GetText(), L("Socket path copied"))
++	}
++	dialog.callbacks = append(dialog.callbacks, &onCopySocket)
++	dialog.copySocketButton.ConnectClicked(&onCopySocket)
++
++	return v
++}
++
++func (d *SerialConsoleDialog) Open(name string, machinesFolder string, parent *gtk.Widget) {
++	d.title.SetSubtitle(name)
++
++	// TODO: Remove this mock once actual implementation exists
++	d.userRow.SetText("phial")
++	d.passwordRow.SetText("phial")
++
++	socket := filepath.Join(machinesFolder, name, "console.sock")
++	d.commandRow.SetText("socat - UNIX-CONNECT:" + socket)
++	d.socketRow.SetText(socket)
++
++	d.Dialog.SetContentHeight(-1)
++	d.Present(parent)
++}
++
++func (d *SerialConsoleDialog) copy(value string, message string) {
++	if display := d.Widget.GetDisplay(); display != nil {
++		display.GetClipboard().SetText(value)
++	}
++
++	d.notify(message)
++}
++
++func (d *SerialConsoleDialog) notify(message string) {
++	if d.onNotice != nil {
++		d.onNotice(message)
++	}
++}
++
++func init() {
++	var classInit gobject.ClassInitFunc = func(tc *gobject.TypeClass, u uintptr) {
++		typeClass := (*gtk.WidgetClass)(unsafe.Pointer(tc))
++		typeClass.SetTemplateFromResource(resources.ResourceSerialConsoleDialogUIPath)
++		typeClass.BindTemplateChildFull("serial_console_title", false, 0)
++		typeClass.BindTemplateChildFull("command_row", false, 0)
++		typeClass.BindTemplateChildFull("copy_command_button", false, 0)
++		typeClass.BindTemplateChildFull("user_row", false, 0)
++		typeClass.BindTemplateChildFull("copy_user_button", false, 0)
++		typeClass.BindTemplateChildFull("password_row", false, 0)
++		typeClass.BindTemplateChildFull("copy_password_button", false, 0)
++		typeClass.BindTemplateChildFull("socket_row", false, 0)
++		typeClass.BindTemplateChildFull("copy_socket_button", false, 0)
++
++		objClass := (*gobject.ObjectClass)(unsafe.Pointer(tc))
++		objClass.OverrideConstructed(func(o *gobject.Object) {
++			parentObjClass := (*gobject.ObjectClass)(unsafe.Pointer(tc.PeekParent()))
++			parentObjClass.GetConstructed()(o)
++
++			var parent adw.Dialog
++			o.Cast(&parent)
++			parent.InitTemplate()
++
++			var (
++				title              adw.WindowTitle
++				commandRow         adw.EntryRow
++				copyCommandButton  adw.ButtonRow
++				userRow            adw.EntryRow
++				copyUserButton     gtk.Button
++				passwordRow        adw.PasswordEntryRow
++				copyPasswordButton gtk.Button
++				socketRow          adw.EntryRow
++				copySocketButton   gtk.Button
++			)
++
++			children := []struct {
++				name   string
++				target gobject.Ptr
++			}{
++				{name: "serial_console_title", target: &title},
++				{name: "command_row", target: &commandRow},
++				{name: "copy_command_button", target: &copyCommandButton},
++				{name: "user_row", target: &userRow},
++				{name: "copy_user_button", target: &copyUserButton},
++				{name: "password_row", target: &passwordRow},
++				{name: "copy_password_button", target: &copyPasswordButton},
++				{name: "socket_row", target: &socketRow},
++				{name: "copy_socket_button", target: &copySocketButton},
++			}
++			for _, child := range children {
++				parent.Widget.GetTemplateChild(gTypeSerialConsoleDialog, child.name).Cast(child.target)
++			}
++
++			d := &SerialConsoleDialog{
++				Dialog:             parent,
++				title:              &title,
++				commandRow:         &commandRow,
++				copyCommandButton:  &copyCommandButton,
++				userRow:            &userRow,
++				copyUserButton:     &copyUserButton,
++				passwordRow:        &passwordRow,
++				copyPasswordButton: &copyPasswordButton,
++				socketRow:          &socketRow,
++				copySocketButton:   &copySocketButton,
++				callbacks:          []interface{}{},
++			}
++
++			var pinner runtime.Pinner
++			pinner.Pin(d)
++
++			var cleanupCallback glib.DestroyNotify = func(data uintptr) {
++				for _, callback := range d.callbacks {
++					if err := glib.UnrefCallback(callback); err != nil {
++						d.log.Error("Could not unref callback", "err", err)
++					}
++				}
++
++				pinner.Unpin()
++			}
++			o.SetDataFull(dataKeyGoInstance, uintptr(unsafe.Pointer(d)), &cleanupCallback)
++		})
++	}
++
++	var instanceInit gobject.InstanceInitFunc = func(ti *gobject.TypeInstance, tc *gobject.TypeClass) {}
++	var parentQuery gobject.TypeQuery
++	gobject.NewTypeQuery(adw.DialogGLibType(), &parentQuery)
++	gTypeSerialConsoleDialog = gobject.TypeRegisterStaticSimple(
++		parentQuery.Type,
++		"PhialSerialConsoleDialog",
++		parentQuery.ClassSize,
++		&classInit,
++		parentQuery.InstanceSize,
++		&instanceInit,
++		0,
++	)
++}
+diff --git a/pkg/state/access.go b/pkg/state/access.go
+index 997990f9ac149d2761823077449e97a1add0d2c1..0ec0094f3ec09b53895c734c4e7b6d448f93a731 100644
+--- a/pkg/state/access.go
++++ b/pkg/state/access.go
+@@ -2,4 +2,5 @@ package state
+ 
+ type MachineAccessActions struct {
+ 	OpenRemoteDesktop bool
++	OpenSerialConsole bool
+ }
+diff --git a/pkg/state/constants.go b/pkg/state/constants.go
+index cacc29d27f04c6d7547a83b12d4fac32289ce006..1a37541db42abf2e49bedf18c855ee8b7f99d173 100644
+--- a/pkg/state/constants.go
++++ b/pkg/state/constants.go
+@@ -101,6 +101,7 @@ 	triggerMachineUpdateAgent   machineTrigger = "updateAgent"
+ 	triggerMachineAgentUpdated  machineTrigger = "agentUpdated"
+ 
+ 	triggerMachineOpenRemoteDesktop machineTrigger = "openRemoteDesktop"
++	triggerMachineOpenSerialConsole machineTrigger = "openSerialConsole"
+ )
+ 
+ type grantState string
+diff --git a/pkg/state/machine.go b/pkg/state/machine.go
+index 7752201716f893bd03101676f9b1dafc8ffe3e55..1f0757b2bb4ce0ad2e6c78fab366cda66d823766 100644
+--- a/pkg/state/machine.go
++++ b/pkg/state/machine.go
+@@ -217,6 +217,7 @@ 	m.machine.
+ 		Configure(machineStarting).
+ 		Permit(triggerMachineStarted, machineRunning).
+ 		Permit(triggerMachineStop, machineStopping).
++		Ignore(triggerMachineOpenSerialConsole).
+ 		OnEntry(m.onStarting)
+ 
+ 	m.machine.
+@@ -225,6 +226,7 @@ 		Permit(triggerMachineStop, machineStopping).
+ 		Permit(triggerMachineRestart, machineRestarting).
+ 		Permit(triggerMachineUpdateAgent, machineUpdatingAgent).
+ 		Ignore(triggerMachineOpenRemoteDesktop, m.isReady).
++		Ignore(triggerMachineOpenSerialConsole).
+ 		OnExitWith(triggerMachineUpdateAgent, m.rememberRunningResume).
+ 		OnEntry(m.onRunning)
+ 
+@@ -237,12 +239,14 @@ 	m.machine.
+ 		Configure(machineRestarting).
+ 		Permit(triggerMachineRestarted, machineRunning).
+ 		Permit(triggerMachineStop, machineStopping).
++		Ignore(triggerMachineOpenSerialConsole).
+ 		OnEntry(m.onRestarting)
+ 
+ 	m.machine.
+ 		Configure(machineUpdatingAgent).
+ 		Permit(triggerMachineAgentUpdated, machineRunning, m.resumeRunning).
+ 		Permit(triggerMachineAgentUpdated, machineStopped, m.resumeStopped).
++		Ignore(triggerMachineOpenSerialConsole).
+ 		OnEntry(m.onUpdatingAgent)
+ 
+ 	return m
+@@ -257,6 +261,13 @@ 		return MachineAccessActions{}, err
+ 	}
+ 
+ 	actions.OpenRemoteDesktop = permitted
++
++	permitted, err = m.machine.CanFireCtx(ctx, triggerMachineOpenSerialConsole)
++	if err != nil {
++		return MachineAccessActions{}, err
++	}
++
++	actions.OpenSerialConsole = permitted
+ 
+ 	return actions, nil
+ }
+
