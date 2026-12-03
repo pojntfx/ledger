@@ -1,0 +1,896 @@
+From 470d28ac8cdbd2ca1199d9353495104aa5ea6679 Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Thu, 03 Dec 2026 20:56:53 +0100
+Subject: [PATCH] feat: Add the History dialog
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/assets/resources/history-dialog.blp b/assets/resources/history-dialog.blp
+new file mode 100644
+index 0000000000000000000000000000000000000000..9b94897eb9c869a2459d144cba648ce1d41db9a3
+--- /dev/null
++++ b/assets/resources/history-dialog.blp
+@@ -0,0 +1,64 @@
++using Gtk 4.0;
++using Adw 1;
++
++template $PhialHistoryDialog: Adw.Dialog {
++  title: _("History");
++  presentation-mode: auto;
++  content-width: 520;
++  content-height: 600;
++  follows-content-size: false;
++
++  child: Adw.ToolbarView history_dialog_toolbar {
++    [top]
++    Adw.HeaderBar {
++      show-start-title-buttons: false;
++
++      [start]
++      ToggleButton history_search_button {
++        active: bind history_search_bar.search-mode-enabled bidirectional;
++        icon-name: "system-search-symbolic";
++        tooltip-text: _("Search History");
++      }
++
++      title-widget: Adw.WindowTitle {
++        title: _("History");
++      };
++
++      [end]
++      Button history_export_button {
++        icon-name: "document-save-symbolic";
++        tooltip-text: _("Export History");
++        styles [
++          "flat",
++        ]
++      }
++    }
++
++    [top]
++    SearchBar history_search_bar {
++      key-capture-widget: history_dialog_toolbar;
++
++      SearchEntry history_search_entry {
++        placeholder-text: _("Search history");
++        max-width-chars: 28;
++        search-delay: 100;
++      }
++    }
++
++    content: Stack history_stack {
++      StackPage {
++        name: "empty";
++        child: Adw.StatusPage history_empty_status_page {
++          title: _("No History");
++          description: _("Actions will appear here");
++          icon-name: "document-open-recent-symbolic";
++        };
++      }
++
++      StackPage {
++        name: "history";
++        child: Adw.PreferencesPage history_page {};
++      }
++    };
++  };
++}
+diff --git a/assets/resources/index.go b/assets/resources/index.go
+index 848b26bcecb2008221ea69bedfcd8978724e9e26..a07a0dbae5ad97ca6c0ecf490eed53bdd04c4148 100644
+--- a/assets/resources/index.go
++++ b/assets/resources/index.go
+@@ -45,6 +45,7 @@ 	ResourceMachineSettingsDialogUIPath   = path.Join(AppPath, "machine-settings-dialog.ui")
+ 	ResourceMachinePageUIPath             = path.Join(AppPath, "machine-page.ui")
+ 	ResourceAddTokenDialogUIPath          = path.Join(AppPath, "add-token-dialog.ui")
+ 	ResourceGrantDialogUIPath             = path.Join(AppPath, "grant-dialog.ui")
++	ResourceHistoryDialogUIPath           = path.Join(AppPath, "history-dialog.ui")
+ 	ResourceRequestsDialogUIPath          = path.Join(AppPath, "requests-dialog.ui")
+ 	ResourceRemoteDesktopDialogUIPath     = path.Join(AppPath, "remote-desktop-dialog.ui")
+ 	ResourceSerialConsoleDialogUIPath     = path.Join(AppPath, "serial-console-dialog.ui")
+diff --git a/assets/resources/index.gresource.xml b/assets/resources/index.gresource.xml
+index 69caff40b125982036fe3c0561201eff5232f05a..6a0b4d0d4c8d8b4efdcdbedcb6d1efcc1f7fc3f1 100644
+--- a/assets/resources/index.gresource.xml
++++ b/assets/resources/index.gresource.xml
+@@ -10,6 +10,7 @@         <file>machine-settings-dialog.ui</file>
+         <file>machine-page.ui</file>
+         <file>add-token-dialog.ui</file>
+         <file>grant-dialog.ui</file>
++        <file>history-dialog.ui</file>
+         <file>requests-dialog.ui</file>
+         <file>remote-desktop-dialog.ui</file>
+         <file>serial-console-dialog.ui</file>
+diff --git a/assets/resources/window.blp b/assets/resources/window.blp
+index ff5832e06df8adba4d60fb939e33e69121923f6c..a09974a0ac1572c4720523f1253f113b2dcdcb29 100644
+--- a/assets/resources/window.blp
++++ b/assets/resources/window.blp
+@@ -350,6 +350,13 @@
+ menu main_menu {
+   section {
+     item {
++      label: _("_Open History");
++      action: "win.openHistory";
++    }
++  }
++
++  section {
++    item {
+       label: _("_Preferences");
+       action: "app.openPreferences";
+       hidden-when: "action-disabled";
+diff --git a/internal/components/history.go b/internal/components/history.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..5f4186c8ef45a6bd95714cf53cf7301172f571d4
+--- /dev/null
++++ b/internal/components/history.go
+@@ -0,0 +1,279 @@
++package components
++
++import (
++	"encoding/json"
++	"fmt"
++	"os"
++	"runtime"
++	"strings"
++	"time"
++	"unsafe"
++
++	"codeberg.org/pojntfx/phial/pkg/state"
++	"codeberg.org/puregotk/puregotk/v4/adw"
++	"codeberg.org/puregotk/puregotk/v4/gio"
++	"codeberg.org/puregotk/puregotk/v4/glib"
++	"codeberg.org/puregotk/puregotk/v4/gobject"
++	"codeberg.org/puregotk/puregotk/v4/gtk"
++	. "github.com/pojntfx/go-gettext/pkg/i18n"
++)
++
++var gTypeHistoryEventItem gobject.Type
++
++type historyEventItem struct {
++	gobject.Object
++	event state.ActionEvent
++}
++
++func newHistoryEventItem(event state.ActionEvent) historyEventItem {
++	obj := gobject.NewObjectWithProperties(gTypeHistoryEventItem, 0, nil, nil)
++
++	var v historyEventItem
++	obj.Cast(&v)
++
++	item := (*historyEventItem)(unsafe.Pointer(obj.GetData(dataKeyGoInstance)))
++	item.event = event
++
++	return v
++}
++
++func (w *MainWindow) populateHistory() {
++	for _, group := range w.historyDialog.groups {
++		w.historyDialog.historyPage.Remove(group)
++	}
++	w.historyDialog.groups = w.historyDialog.groups[:0]
++
++	for _, callback := range w.historyDialog.rowCallbacks {
++		if err := glib.UnrefCallback(callback); err != nil {
++			w.log.Error("Could not unref callback", "err", err)
++		}
++	}
++	w.historyDialog.rowCallbacks = w.historyDialog.rowCallbacks[:0]
++
++	query := strings.ToLower(strings.TrimSpace(w.historyDialog.searchEntry.GetText()))
++	events := w.store.History()
++	visible := []state.ActionEvent{}
++	for index := len(events) - 1; index >= 0; index-- {
++		event := events[index]
++		haystack := strings.ToLower(historyActionText(event.Action) + " " + event.Target)
++		if query == "" || strings.Contains(haystack, query) {
++			visible = append(visible, event)
++		}
++	}
++
++	if len(visible) == 0 {
++		if query != "" {
++			w.historyDialog.emptyStatusPage.SetTitle(L("No Matching History"))
++			w.historyDialog.emptyStatusPage.SetDescription(L("Try a different search"))
++		} else {
++			w.historyDialog.emptyStatusPage.SetTitle(L("No History"))
++			w.historyDialog.emptyStatusPage.SetDescription(L("Actions will appear here"))
++		}
++		w.historyDialog.stack.SetVisibleChildName("empty")
++
++		return
++	}
++	w.historyDialog.stack.SetVisibleChildName("history")
++
++	groups := map[string][]state.ActionEvent{}
++	dates := []string{}
++	for _, event := range visible {
++		date := historyDate(event.Timestamp.Local())
++		if _, ok := groups[date]; !ok {
++			dates = append(dates, date)
++		}
++		groups[date] = append(groups[date], event)
++	}
++
++	for _, date := range dates {
++		group := adw.NewPreferencesGroup()
++		group.SetTitle(date)
++		model := gio.NewListStore(gTypeHistoryEventItem)
++		for _, event := range groups[date] {
++			item := newHistoryEventItem(event)
++			model.Append(&item.Object)
++			item.Unref()
++		}
++
++		createRow := gtk.ListBoxCreateWidgetFunc(w.onCreateHistoryRow)
++		w.historyDialog.rowCallbacks = append(w.historyDialog.rowCallbacks, &createRow)
++
++		var destroyModel glib.DestroyNotify = func(uintptr) {}
++		w.historyDialog.rowCallbacks = append(w.historyDialog.rowCallbacks, &destroyModel)
++
++		group.BindModel(model, &createRow, 0, &destroyModel)
++		model.Unref()
++		w.historyDialog.groups = append(w.historyDialog.groups, group)
++		w.historyDialog.historyPage.Add(group)
++	}
++}
++
++func (w *MainWindow) onCreateHistoryRow(itemPtr uintptr, _ uintptr) uintptr {
++	obj := gobject.ObjectNewFromInternalPtr(itemPtr)
++	item := (*historyEventItem)(unsafe.Pointer(obj.GetData(dataKeyGoInstance)))
++	row := adw.NewActionRow()
++	row.SetIconName("document-open-recent-symbolic")
++	row.SetTitle(historyActionText(item.event.Action))
++	row.SetSubtitle(historyEventSubtitle(item.event))
++	row.SetTitleLines(1)
++	row.SetSubtitleLines(1)
++
++	return row.GoPointer()
++}
++
++func (w *MainWindow) exportHistory() {
++	dialog := gtk.NewFileDialog()
++	dialog.SetTitle(L("Export History"))
++	dialog.SetInitialName("phial-history.jsonl")
++
++	onSave := gio.AsyncReadyCallback(func(_ uintptr, resultPtr uintptr, _ uintptr) {
++		var result gio.AsyncResultBase
++		result.Ptr = resultPtr
++		file, err := dialog.SaveFinish(&result)
++		if err != nil {
++			w.log.Error("Could not choose history export file", "err", err)
++			w.toast(L("Could not export history"))
++
++			return
++		}
++
++		if err := w.writeHistoryExport(file.GetPath()); err != nil {
++			w.log.Error("Could not export history", "err", err)
++			w.toast(L("Could not export history"))
++
++			return
++		}
++
++		w.toast(L("History exported"))
++	})
++	w.callbacks = append(w.callbacks, &onSave)
++	dialog.Save(&w.ApplicationWindow.Window, nil, &onSave, 0)
++}
++
++func (w *MainWindow) writeHistoryExport(path string) error {
++	var contents strings.Builder
++	for _, event := range w.store.History() {
++		encoded, err := json.Marshal(event)
++		if err != nil {
++			return err
++		}
++		contents.Write(encoded)
++		contents.WriteByte('\n')
++	}
++
++	return os.WriteFile(path, []byte(contents.String()), 0o600)
++}
++
++func historyDate(value time.Time) string {
++	now := time.Now()
++	date := time.Date(value.Year(), value.Month(), value.Day(), 0, 0, 0, 0, value.Location())
++	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, value.Location())
++	if date.Equal(today) {
++		return L("Today")
++	}
++	if date.Equal(today.AddDate(0, 0, -1)) {
++		return L("Yesterday")
++	}
++
++	return glibDateTimeFromGo(value).Format("%x")
++}
++
++func glibDateTimeFromGo(value time.Time) *glib.DateTime {
++	return glib.NewDateTimeLocal(int32(value.Year()), int32(value.Month()), int32(value.Day()), int32(value.Hour()), int32(value.Minute()), float64(value.Second()))
++}
++
++func historyActionText(action string) string {
++	switch action {
++	case state.ActionStartup:
++		return L("Started Phial")
++	case state.ActionTokenAdded:
++		return L("Token added")
++	case state.ActionTokenUpdated:
++		return L("Token updated")
++	case state.ActionTokenDeleted:
++		return L("Token deleted")
++	case state.ActionRequestAdded:
++		return L("Request added")
++	case state.ActionRequestApproved:
++		return L("Request approved")
++	case state.ActionRequestDenied:
++		return L("Request denied")
++	case state.ActionRequestConfirmed:
++		return L("Request confirmed")
++	case state.ActionRequestCancelled:
++		return L("Request cancelled")
++	case state.ActionRequestTimedOut:
++		return L("Request timed out")
++	case state.ActionGrantRevoked:
++		return L("Grant revoked")
++	case state.ActionGrantRestored:
++		return L("Grant restored")
++	case state.ActionGrantUsed:
++		return L("Grant used")
++	case state.ActionGrantExtended:
++		return L("Grant expiry extended")
++	case state.ActionGrantUsesAdded:
++		return L("Grant uses added")
++	case state.ActionGrantDeleted:
++		return L("Grant deleted")
++	case state.ActionGrantExpired:
++		return L("Grant expired")
++	case state.ActionMachineAdded:
++		return L("Machine added")
++	case state.ActionMachineUpdated:
++		return L("Machine updated")
++	case state.ActionMachineDeleted:
++		return L("Machine deleted")
++	case state.ActionMachineInstallStarted:
++		return L("Machine installation started")
++	case state.ActionMachineStarted:
++		return L("Machine started")
++	case state.ActionMachineStopped:
++		return L("Machine stopped")
++	case state.ActionMachineRestarted:
++		return L("Machine restarted")
++	case state.ActionMachineReprovisioned:
++		return L("Machine reprovisioned")
++	default:
++		return action
++	}
++}
++
++func historyEventSubtitle(event state.ActionEvent) string {
++	timestamp := glibDateTimeFromGo(event.Timestamp.Local()).Format("%X")
++	if event.Target == "" {
++		return timestamp
++	}
++
++	return fmt.Sprintf("%s, %s", event.Target, timestamp)
++}
++
++func init() {
++	var classInit gobject.ClassInitFunc = func(tc *gobject.TypeClass, u uintptr) {
++		objClass := (*gobject.ObjectClass)(unsafe.Pointer(tc))
++		objClass.OverrideConstructed(func(o *gobject.Object) {
++			parentObjClass := (*gobject.ObjectClass)(unsafe.Pointer(tc.PeekParent()))
++			parentObjClass.GetConstructed()(o)
++
++			item := &historyEventItem{}
++			var pinner runtime.Pinner
++			pinner.Pin(item)
++			var cleanup glib.DestroyNotify = func(uintptr) {
++				pinner.Unpin()
++			}
++			o.SetDataFull(dataKeyGoInstance, uintptr(unsafe.Pointer(item)), &cleanup)
++		})
++	}
++	var instanceInit gobject.InstanceInitFunc = func(ti *gobject.TypeInstance, tc *gobject.TypeClass) {}
++	var parentQuery gobject.TypeQuery
++	gobject.NewTypeQuery(gobject.TypeObjectVal, &parentQuery)
++	gTypeHistoryEventItem = gobject.TypeRegisterStaticSimple(
++		parentQuery.Type,
++		"PhialHistoryEventItem",
++		parentQuery.ClassSize,
++		&classInit,
++		parentQuery.InstanceSize,
++		&instanceInit,
++		0,
++	)
++}
+diff --git a/internal/components/history_dialog.go b/internal/components/history_dialog.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..4cb6fbb463c1aa4c6742106cad22fb80ec1040a2
+--- /dev/null
++++ b/internal/components/history_dialog.go
+@@ -0,0 +1,148 @@
++package components
++
++import (
++	"log/slog"
++	"runtime"
++	"unsafe"
++
++	"codeberg.org/pojntfx/phial/assets/resources"
++	"codeberg.org/puregotk/puregotk/v4/adw"
++	"codeberg.org/puregotk/puregotk/v4/glib"
++	"codeberg.org/puregotk/puregotk/v4/gobject"
++	"codeberg.org/puregotk/puregotk/v4/gtk"
++)
++
++var gTypeHistoryDialog gobject.Type
++
++type HistoryDialog struct {
++	adw.Dialog
++
++	log *slog.Logger
++
++	stack           *gtk.Stack
++	emptyStatusPage *adw.StatusPage
++	historyPage     *adw.PreferencesPage
++	searchEntry     *gtk.SearchEntry
++	searchButton    *gtk.ToggleButton
++	exportButton    *gtk.Button
++
++	groups       []*adw.PreferencesGroup
++	callbacks    []interface{}
++	rowCallbacks []interface{}
++}
++
++func NewHistoryDialog(window *MainWindow) HistoryDialog {
++	obj := gobject.NewObject(gTypeHistoryDialog, "css-name")
++	gobject.IncreaseRef(obj.GoPointer())
++
++	var v HistoryDialog
++	obj.Cast(&v)
++
++	dialog := (*HistoryDialog)(unsafe.Pointer(obj.GetData(dataKeyGoInstance)))
++	dialog.log = window.log
++
++	onSearchChanged := func(gtk.SearchEntry) {
++		window.populateHistory()
++	}
++	dialog.callbacks = append(dialog.callbacks, &onSearchChanged)
++	dialog.searchEntry.ConnectSearchChanged(&onSearchChanged)
++
++	onExport := func(gtk.Button) {
++		window.exportHistory()
++	}
++	dialog.callbacks = append(dialog.callbacks, &onExport)
++	dialog.exportButton.ConnectClicked(&onExport)
++
++	return v
++}
++
++func init() {
++	var classInit gobject.ClassInitFunc = func(tc *gobject.TypeClass, u uintptr) {
++		typeClass := (*gtk.WidgetClass)(unsafe.Pointer(tc))
++		typeClass.SetTemplateFromResource(resources.ResourceHistoryDialogUIPath)
++		typeClass.BindTemplateChildFull("history_stack", false, 0)
++		typeClass.BindTemplateChildFull("history_empty_status_page", false, 0)
++		typeClass.BindTemplateChildFull("history_page", false, 0)
++		typeClass.BindTemplateChildFull("history_search_entry", false, 0)
++		typeClass.BindTemplateChildFull("history_search_button", false, 0)
++		typeClass.BindTemplateChildFull("history_export_button", false, 0)
++
++		objClass := (*gobject.ObjectClass)(unsafe.Pointer(tc))
++		objClass.OverrideConstructed(func(o *gobject.Object) {
++			parentObjClass := (*gobject.ObjectClass)(unsafe.Pointer(tc.PeekParent()))
++			parentObjClass.GetConstructed()(o)
++
++			var parent adw.Dialog
++			o.Cast(&parent)
++			parent.InitTemplate()
++
++			var (
++				stack           gtk.Stack
++				emptyStatusPage adw.StatusPage
++				historyPage     adw.PreferencesPage
++				searchEntry     gtk.SearchEntry
++				searchButton    gtk.ToggleButton
++				exportButton    gtk.Button
++			)
++
++			children := []struct {
++				name   string
++				target gobject.Ptr
++			}{
++				{name: "history_stack", target: &stack},
++				{name: "history_empty_status_page", target: &emptyStatusPage},
++				{name: "history_page", target: &historyPage},
++				{name: "history_search_entry", target: &searchEntry},
++				{name: "history_search_button", target: &searchButton},
++				{name: "history_export_button", target: &exportButton},
++			}
++			for _, child := range children {
++				parent.Widget.GetTemplateChild(gTypeHistoryDialog, child.name).Cast(child.target)
++			}
++
++			d := &HistoryDialog{
++				Dialog:          parent,
++				stack:           &stack,
++				emptyStatusPage: &emptyStatusPage,
++				historyPage:     &historyPage,
++				searchEntry:     &searchEntry,
++				searchButton:    &searchButton,
++				exportButton:    &exportButton,
++				groups:          []*adw.PreferencesGroup{},
++				callbacks:       []interface{}{},
++				rowCallbacks:    []interface{}{},
++			}
++
++			var pinner runtime.Pinner
++			pinner.Pin(d)
++
++			var cleanupCallback glib.DestroyNotify = func(data uintptr) {
++				for _, callback := range d.callbacks {
++					if err := glib.UnrefCallback(callback); err != nil {
++						d.log.Error("Could not unref callback", "err", err)
++					}
++				}
++				for _, callback := range d.rowCallbacks {
++					if err := glib.UnrefCallback(callback); err != nil {
++						d.log.Error("Could not unref callback", "err", err)
++					}
++				}
++				pinner.Unpin()
++			}
++			o.SetDataFull(dataKeyGoInstance, uintptr(unsafe.Pointer(d)), &cleanupCallback)
++		})
++	}
++
++	var instanceInit gobject.InstanceInitFunc = func(ti *gobject.TypeInstance, tc *gobject.TypeClass) {}
++	var parentQuery gobject.TypeQuery
++	gobject.NewTypeQuery(adw.DialogGLibType(), &parentQuery)
++	gTypeHistoryDialog = gobject.TypeRegisterStaticSimple(
++		parentQuery.Type,
++		"PhialHistoryDialog",
++		parentQuery.ClassSize,
++		&classInit,
++		parentQuery.InstanceSize,
++		&instanceInit,
++		0,
++	)
++}
+diff --git a/internal/components/main_window.go b/internal/components/main_window.go
+index be39e644166ea028c6ea945a0544ad79a8e8d7ec..d9d9d363cbc42507bf269b5e02cf8fdf70119a24 100644
+--- a/internal/components/main_window.go
++++ b/internal/components/main_window.go
+@@ -111,6 +111,7 @@ 	grantsStack           *gtk.Stack
+ 
+ 	requestsDialog *RequestsDialog
+ 	requestsBanner *adw.Banner
++	historyDialog  *HistoryDialog
+ 
+ 	searchSecretsAction *gio.SimpleAction
+ 	searchGrantsAction  *gio.SimpleAction
+@@ -262,6 +263,15 @@ 	}
+ 	window.callbacks = append(window.callbacks, &onViewRequests)
+ 	viewRequestsAction.ConnectActivate(&onViewRequests)
+ 	window.AddAction(viewRequestsAction)
++
++	openHistoryAction := gio.NewSimpleAction("openHistory", nil)
++	onOpenHistory := func(gio.SimpleAction, uintptr) {
++		window.openHistory()
++	}
++	window.callbacks = append(window.callbacks, &onOpenHistory)
++	openHistoryAction.ConnectActivate(&onOpenHistory)
++	window.AddAction(openHistoryAction)
++	window.app.SetAccelsForAction("win.openHistory", []string{`<Primary>h`})
+ 
+ 	grantsBackAction := gio.NewSimpleAction("grantsBack", nil)
+ 	onGrantsBack := func(gio.SimpleAction, uintptr) {
+@@ -377,6 +387,9 @@
+ 	requestsDialog := NewRequestsDialog(window)
+ 	window.requestsDialog = (*RequestsDialog)(unsafe.Pointer(requestsDialog.Widget.GetData(dataKeyGoInstance)))
+ 
++	historyDialog := NewHistoryDialog(window)
++	window.historyDialog = (*HistoryDialog)(unsafe.Pointer(historyDialog.Widget.GetData(dataKeyGoInstance)))
++
+ 	remoteDesktopDialog := NewRemoteDesktopDialog(window.log, window.toast)
+ 	window.remoteDesktopDialog = (*RemoteDesktopDialog)(unsafe.Pointer(remoteDesktopDialog.Widget.GetData(dataKeyGoInstance)))
+ 
+@@ -685,6 +698,7 @@
+ 	w.populateSecrets()
+ 	w.populateGrants()
+ 	w.populateRequests()
++	w.populateHistory()
+ 	w.refreshGrantsBackButton()
+ 	if w.grantDialog.managing {
+ 		w.grantDialog.populateManageGrants()
+@@ -899,6 +913,11 @@ }
+ 
+ func (w *MainWindow) openMachineGrants(name string) {
+ 	w.openGrants(name)
++}
++
++func (w *MainWindow) openHistory() {
++	w.populateHistory()
++	w.historyDialog.Present(&w.ApplicationWindow.Widget)
+ }
+ 
+ func (w *MainWindow) navigateBack() {
+diff --git a/pkg/state/history.go b/pkg/state/history.go
+index ffe655114792ccc02d5afac8578271bf5c64caa6..e18ffe5d255f61df38c9245c2ff96c4762467382 100644
+--- a/pkg/state/history.go
++++ b/pkg/state/history.go
+@@ -5,6 +5,34 @@ 	"context"
+ 	"time"
+ )
+ 
++const (
++	ActionStartup               = "startup"
++	ActionTokenAdded            = "tokenAdded"
++	ActionTokenUpdated          = "tokenUpdated"
++	ActionTokenDeleted          = "tokenDeleted"
++	ActionRequestAdded          = "requestAdded"
++	ActionRequestApproved       = "requestApproved"
++	ActionRequestDenied         = "requestDenied"
++	ActionRequestConfirmed      = "requestConfirmed"
++	ActionRequestCancelled      = "requestCancelled"
++	ActionRequestTimedOut       = "requestTimedOut"
++	ActionGrantRevoked          = "grantRevoked"
++	ActionGrantRestored         = "grantRestored"
++	ActionGrantUsed             = "grantUsed"
++	ActionGrantExtended         = "grantExtended"
++	ActionGrantUsesAdded        = "grantUsesAdded"
++	ActionGrantDeleted          = "grantDeleted"
++	ActionGrantExpired          = "grantExpired"
++	ActionMachineAdded          = "machineAdded"
++	ActionMachineUpdated        = "machineUpdated"
++	ActionMachineDeleted        = "machineDeleted"
++	ActionMachineInstallStarted = "machineInstallStarted"
++	ActionMachineStarted        = "machineStarted"
++	ActionMachineStopped        = "machineStopped"
++	ActionMachineRestarted      = "machineRestarted"
++	ActionMachineReprovisioned  = "machineReprovisioned"
++)
++
+ type ActionEvent struct {
+ 	Timestamp time.Time `json:"timestamp"`
+ 	Action    string    `json:"action"`
+diff --git a/pkg/state/secrets.go b/pkg/state/secrets.go
+index 945d8a3931a70aebade232e2bb6d0d9cc38fed5f..66e4e487ae86c22e9a3c42eac1758aa42d131f85 100644
+--- a/pkg/state/secrets.go
++++ b/pkg/state/secrets.go
+@@ -198,7 +198,7 @@
+ 	if err := s.onChange(ctx); err != nil {
+ 		return err
+ 	}
+-	s.recordAction(ctx, "tokenAdded", secret.Name)
++	s.recordAction(ctx, ActionTokenAdded, secret.Name)
+ 
+ 	return nil
+ }
+@@ -225,7 +225,7 @@
+ 		if err := s.onChange(ctx); err != nil {
+ 			return err
+ 		}
+-		s.recordAction(ctx, "tokenUpdated", secret.Name)
++		s.recordAction(ctx, ActionTokenUpdated, secret.Name)
+ 
+ 		return nil
+ 	}
+@@ -280,7 +280,7 @@
+ 	if err := s.onChange(ctx); err != nil {
+ 		return err
+ 	}
+-	s.recordAction(ctx, "tokenDeleted", name)
++	s.recordAction(ctx, ActionTokenDeleted, name)
+ 
+ 	return nil
+ }
+diff --git a/pkg/state/store.go b/pkg/state/store.go
+index d5669445df260fc6b4e7c8fd1a1168e0591a337c..7764dd40f49226b24226a3c14f20ccf4a2ae25bd 100644
+--- a/pkg/state/store.go
++++ b/pkg/state/store.go
+@@ -163,6 +163,8 @@ 	}
+ 
+ 	s.seedSecrets()
+ 
++	s.recordAction(ctx, ActionStartup, "")
++
+ 	return s, nil
+ }
+ 
+@@ -429,6 +431,7 @@
+ 	if err := entry.machine.FlushStatus(ctx); err != nil {
+ 		return err
+ 	}
++	s.recordAction(ctx, ActionMachineAdded, config.Name)
+ 
+ 	return nil
+ }
+@@ -534,6 +537,7 @@
+ 	if err := s.onChange(ctx); err != nil {
+ 		return err
+ 	}
++	s.recordAction(ctx, ActionMachineUpdated, config.Name)
+ 
+ 	return nil
+ }
+@@ -577,6 +581,7 @@
+ 	if err := s.onChange(ctx); err != nil {
+ 		return err
+ 	}
++	s.recordAction(ctx, ActionMachineDeleted, id)
+ 
+ 	return nil
+ }
+@@ -601,7 +606,12 @@ 	}
+ 
+ 	entry.install = newInstallProgress()
+ 
+-	return entry.machine.Install(ctx)
++	if err := entry.machine.Install(ctx); err != nil {
++		return err
++	}
++	s.recordAction(ctx, ActionMachineInstallStarted, id)
++
++	return nil
+ }
+ 
+ func (s *Store) InstallNext(ctx context.Context, id string) error {
+@@ -662,6 +672,7 @@
+ 	s.machines[id].ready = false
+ 	s.machines[id].lifecycleTicks = 0
+ 	s.machines[id].readyTicks = 0
++	s.recordAction(ctx, ActionMachineStarted, id)
+ 
+ 	return nil
+ }
+@@ -700,6 +711,7 @@ 		return err
+ 	}
+ 
+ 	s.machines[id].lifecycleTicks = 0
++	s.recordAction(ctx, ActionMachineStopped, id)
+ 
+ 	return nil
+ }
+@@ -740,6 +752,7 @@
+ 	s.machines[id].ready = false
+ 	s.machines[id].lifecycleTicks = 0
+ 	s.machines[id].readyTicks = 0
++	s.recordAction(ctx, ActionMachineRestarted, id)
+ 
+ 	return nil
+ }
+@@ -778,6 +791,7 @@ 		return err
+ 	}
+ 
+ 	s.machines[id].lifecycleTicks = 0
++	s.recordAction(ctx, ActionMachineReprovisioned, id)
+ 
+ 	return nil
+ }
+@@ -838,6 +852,7 @@
+ 	if err := r.FlushStatus(ctx); err != nil {
+ 		return err
+ 	}
++	s.recordAction(ctx, ActionRequestAdded, target.Name)
+ 
+ 	return nil
+ }
+@@ -912,6 +927,7 @@
+ 	if err := r.Approve(ctx); err != nil {
+ 		return err
+ 	}
++	s.recordAction(ctx, ActionRequestApproved, target.Name)
+ 
+ 	return nil
+ }
+@@ -943,6 +959,7 @@
+ 	if err := r.Confirm(ctx); err != nil {
+ 		return err
+ 	}
++	s.recordAction(ctx, ActionRequestConfirmed, target.Name)
+ 
+ 	return nil
+ }
+@@ -963,6 +980,7 @@
+ 	if err := r.Cancel(ctx); err != nil {
+ 		return err
+ 	}
++	s.recordAction(ctx, ActionRequestCancelled, s.requestTargets[id].Name)
+ 
+ 	return nil
+ }
+@@ -984,6 +1002,7 @@
+ 	if err := r.Deny(ctx); err != nil {
+ 		return err
+ 	}
++	s.recordAction(ctx, ActionRequestDenied, s.requestTargets[id].Name)
+ 
+ 	return nil
+ }
+@@ -1004,6 +1023,7 @@
+ 	if err := g.Revoke(ctx); err != nil {
+ 		return err
+ 	}
++	s.recordAction(ctx, ActionGrantRevoked, s.grantTargets[id].Name)
+ 
+ 	return nil
+ }
+@@ -1049,6 +1069,7 @@
+ 		if err := s.grants[id].Revoke(ctx); err != nil {
+ 			return revoked, err
+ 		}
++		s.recordAction(ctx, ActionGrantRevoked, target.Name)
+ 
+ 		revoked++
+ 	}
+@@ -1065,7 +1086,12 @@ 		if grantTarget != target || s.grantStatuses[id] != GrantStatusActive {
+ 			continue
+ 		}
+ 
+-		return s.grants[id].Revoke(ctx)
++		if err := s.grants[id].Revoke(ctx); err != nil {
++			return err
++		}
++		s.recordAction(ctx, ActionGrantRevoked, grantTarget.Name)
++
++		return nil
+ 	}
+ 
+ 	return ErrCouldNotFindGrant
+@@ -1087,6 +1113,7 @@
+ 	if err := g.Restore(ctx); err != nil {
+ 		return err
+ 	}
++	s.recordAction(ctx, ActionGrantRestored, s.grantTargets[id].Name)
+ 
+ 	return nil
+ }
+@@ -1107,6 +1134,7 @@
+ 	if err := g.Use(ctx); err != nil {
+ 		return err
+ 	}
++	s.recordAction(ctx, ActionGrantUsed, s.grantTargets[id].Name)
+ 
+ 	return nil
+ }
+@@ -1127,6 +1155,7 @@
+ 	if err := g.Extend(ctx, expiresAt); err != nil {
+ 		return err
+ 	}
++	s.recordAction(ctx, ActionGrantExtended, s.grantTargets[id].Name)
+ 
+ 	return nil
+ }
+@@ -1147,6 +1176,7 @@
+ 	if err := g.AddUses(ctx, uses); err != nil {
+ 		return err
+ 	}
++	s.recordAction(ctx, ActionGrantUsesAdded, s.grantTargets[id].Name)
+ 
+ 	return nil
+ }
+@@ -1167,6 +1197,7 @@
+ 	if err := g.Delete(ctx); err != nil {
+ 		return err
+ 	}
++	s.recordAction(ctx, ActionGrantDeleted, s.grantTargets[id].Name)
+ 
+ 	return nil
+ }
+@@ -1390,6 +1421,7 @@
+ 		if err := s.requests[id].Timeout(ctx); err != nil {
+ 			return err
+ 		}
++		s.recordAction(ctx, ActionRequestTimedOut, s.requestTargets[id].Name)
+ 	}
+ 
+ 	for id, status := range s.grantStatuses {
+@@ -1405,6 +1437,7 @@
+ 		if err := s.grants[id].Expire(ctx); err != nil {
+ 			return err
+ 		}
++		s.recordAction(ctx, ActionGrantExpired, s.grantTargets[id].Name)
+ 	}
+ 
+ 	return nil
+
