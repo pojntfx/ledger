@@ -1,0 +1,2085 @@
+From 0de77e3210b5a648c9b85db9c719f32020681cc0 Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Thu, 03 Dec 2026 11:54:13 +0100
+Subject: [PATCH] feat: Add shared folder and USB dialogs
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/assets/resources/index.go b/assets/resources/index.go
+index b0a9ce82989a177b3298bed2e49a97354b7f53d4..4b7da54ee0f81305a23c85ba88593672f18aef3b 100644
+--- a/assets/resources/index.go
++++ b/assets/resources/index.go
+@@ -48,6 +48,8 @@ 	ResourceGrantDialogUIPath           = path.Join(AppPath, "grant-dialog.ui")
+ 	ResourceRemoteDesktopDialogUIPath   = path.Join(AppPath, "remote-desktop-dialog.ui")
+ 	ResourceSerialConsoleDialogUIPath   = path.Join(AppPath, "serial-console-dialog.ui")
+ 	ResourceSSHDialogUIPath             = path.Join(AppPath, "ssh-dialog.ui")
++	ResourceShareFolderDialogUIPath     = path.Join(AppPath, "share-folder-dialog.ui")
++	ResourceUSBDialogUIPath             = path.Join(AppPath, "usb-dialog.ui")
+ 	ResourceShortcutsDialogUIPath       = path.Join(AppPath, "shortcuts-dialog.ui")
+ 	ResourceMetainfoPath                = path.Join(AppPath, "metainfo.xml")
+ 	ResourceIconPath                    = path.Join(AppPath, "icon.svg")
+diff --git a/assets/resources/index.gresource.xml b/assets/resources/index.gresource.xml
+index 087eea70c5e879f704bd201a6c4a18b079116267..413bc42aa23d8621eb5b5ecb8a4e6f76b9da951f 100644
+--- a/assets/resources/index.gresource.xml
++++ b/assets/resources/index.gresource.xml
+@@ -13,6 +13,8 @@         <file>grant-dialog.ui</file>
+         <file>remote-desktop-dialog.ui</file>
+         <file>serial-console-dialog.ui</file>
+         <file>ssh-dialog.ui</file>
++        <file>share-folder-dialog.ui</file>
++        <file>usb-dialog.ui</file>
+         <file>shortcuts-dialog.ui</file>
+         <file>style.css</file>
+         <file>metainfo.xml</file>
+diff --git a/assets/resources/machine-page.blp b/assets/resources/machine-page.blp
+index 80bb873795baf40ca0494470044ca3e4e3abcb5d..b68e824fbd852b2e513b42e074bc02bb37df7a1b 100644
+--- a/assets/resources/machine-page.blp
++++ b/assets/resources/machine-page.blp
+@@ -318,79 +318,16 @@               }
+             }
+           }
+ 
+-          Adw.PreferencesGroup {
++          Adw.PreferencesGroup shared_folders_group {
+             title: _("Shared Folders");
+-
+-            Adw.ActionRow {
+-              title: _("No Shared Folders");
+-              sensitive: false;
+-            }
+-
+-            Adw.ButtonRow {
+-              title: _("_Share a Folder...");
+-              use-underline: true;
+-              start-icon-name: "folder-new-symbolic";
+-              sensitive: false;
+-            }
+           }
+ 
+-          Adw.PreferencesGroup {
++          Adw.PreferencesGroup usb_devices_group {
+             title: _("USB Devices");
+-
+-            Adw.ActionRow {
+-              title: _("No USB Devices");
+-              sensitive: false;
+-            }
+-
+-            Adw.ButtonRow {
+-              title: _("_Add USB Device...");
+-              use-underline: true;
+-              start-icon-name: "list-add-symbolic";
+-              sensitive: false;
+-            }
+           }
+ 
+-          Adw.PreferencesGroup {
++          Adw.PreferencesGroup usb_hubs_group {
+             title: _("USB Hubs");
+-
+-            Adw.ActionRow {
+-              title: _("No USB Hubs");
+-              sensitive: false;
+-            }
+-
+-            Adw.ButtonRow {
+-              title: _("_Add USB Hub...");
+-              use-underline: true;
+-              start-icon-name: "list-add-symbolic";
+-              sensitive: false;
+-            }
+-          }
+-
+-          Adw.PreferencesGroup {
+-            title: _("Storage");
+-
+-            Adw.ActionRow storage_disk_row {
+-              title: _("Disk Image");
+-              subtitle-selectable: true;
+-              activatable: false;
+-              styles [
+-                "property",
+-              ]
+-
+-              [suffix]
+-              Button storage_open_button {
+-                icon-name: "folder-open-symbolic";
+-                tooltip-text: _("Open Containing Folder");
+-                valign: center;
+-                styles [
+-                  "flat",
+-                ]
+-
+-                accessibility {
+-                  label: _("Open Containing Folder");
+-                }
+-              }
+-            }
+           }
+         };
+       };
+@@ -418,6 +355,11 @@
+     item {
+       label: _("_Delete Machine...");
+       action: "win.deleteMachine";
++    }
++
++    item {
++      label: _("_Open Storage Location");
++      action: "win.openStorageLocation";
+     }
+   }
+ }
+diff --git a/assets/resources/share-folder-dialog.blp b/assets/resources/share-folder-dialog.blp
+new file mode 100644
+index 0000000000000000000000000000000000000000..44f41ee4abb396353706e423249a2bfe98161b33
+--- /dev/null
++++ b/assets/resources/share-folder-dialog.blp
+@@ -0,0 +1,69 @@
++using Gtk 4.0;
++using Adw 1;
++
++template $PhialShareFolderDialog: Adw.Dialog {
++  title: _("Share a Folder");
++  content-width: 360;
++  content-height: -1;
++  follows-content-size: false;
++
++  child: Adw.ToolbarView {
++    [top]
++    Adw.HeaderBar {
++      show-start-title-buttons: false;
++      show-end-title-buttons: false;
++
++      [start]
++      Button {
++        label: _("_Cancel");
++        use-underline: true;
++        action-name: "window.close";
++      }
++
++      title-widget: Adw.WindowTitle share_folder_title {
++        title: _("Share a Folder");
++      };
++
++      [end]
++      Button share_button {
++        sensitive: false;
++        label: _("_Share");
++        use-underline: true;
++        styles [
++          "suggested-action",
++        ]
++      }
++    }
++
++    content: Adw.PreferencesPage {
++      Adw.PreferencesGroup {
++        Adw.ActionRow host_folder_row {
++          title: _("Host Folder");
++          subtitle: _("No Folder Selected");
++          subtitle-selectable: true;
++          activatable: false;
++
++          [suffix]
++          Button choose_folder_button {
++            label: _("_Choose...");
++            use-underline: true;
++            valign: center;
++          }
++        }
++      }
++
++      Adw.PreferencesGroup {
++        Adw.EntryRow mount_row {
++          title: _("_Mount Point in the Machine");
++          use-underline: true;
++          show-apply-button: false;
++          activates-default: true;
++        }
++
++        Adw.SwitchRow read_only_row {
++          title: _("Read-Only Access");
++        }
++      }
++    };
++  };
++}
+diff --git a/assets/resources/usb-dialog.blp b/assets/resources/usb-dialog.blp
+new file mode 100644
+index 0000000000000000000000000000000000000000..b6dd28b5fffeeeff92c05bf52a3f5137cc27b603
+--- /dev/null
++++ b/assets/resources/usb-dialog.blp
+@@ -0,0 +1,56 @@
++using Gtk 4.0;
++using Adw 1;
++
++template $PhialUSBDialog: Adw.Dialog {
++  title: _("Add USB Device");
++  content-width: 360;
++  content-height: -1;
++  follows-content-size: false;
++
++  child: Adw.ToolbarView {
++    [top]
++    Adw.HeaderBar {
++      show-start-title-buttons: false;
++      show-end-title-buttons: false;
++
++      [start]
++      Button {
++        label: _("_Cancel");
++        use-underline: true;
++        action-name: "window.close";
++      }
++
++      title-widget: Adw.WindowTitle usb_dialog_title {};
++
++      [end]
++      Button add_button {
++        sensitive: false;
++        label: _("_Add");
++        use-underline: true;
++        styles [
++          "suggested-action",
++        ]
++      }
++    }
++
++    content: Adw.PreferencesPage {
++      Adw.PreferencesGroup {
++        Adw.ComboRow choice_row {
++          title: _("_Device");
++          use-underline: true;
++        }
++      }
++
++      Adw.PreferencesGroup manual_group {
++        title: _("Manual Entry");
++
++        Adw.EntryRow device_id_row {
++          title: _("_Vendor and Product ID");
++          use-underline: true;
++          show-apply-button: false;
++          activates-default: true;
++        }
++      }
++    };
++  };
++}
+diff --git a/internal/components/machine_page.go b/internal/components/machine_page.go
+index 373db36516c9fa42f17b0066701633c01a905166..8aee2c9e40ba198aec9bf1499c697551ccb45200 100644
+--- a/internal/components/machine_page.go
++++ b/internal/components/machine_page.go
+@@ -3,8 +3,6 @@
+ import (
+ 	"fmt"
+ 	"log/slog"
+-	"os"
+-	"path/filepath"
+ 	"runtime"
+ 	"strings"
+ 	"unsafe"
+@@ -21,8 +19,9 @@ 	. "github.com/pojntfx/go-gettext/pkg/i18n"
+ )
+ 
+ var (
+-	gTypeMachinePage     gobject.Type
+-	gTypeInstallStepItem gobject.Type
++	gTypeMachinePage          gobject.Type
++	gTypeInstallStepItem      gobject.Type
++	gTypeMachineAccessRowItem gobject.Type
+ )
+ 
+ type installStepItem struct {
+@@ -53,14 +52,55 @@ 	model.Append(&item.Object)
+ 	item.Unref()
+ }
+ 
++type machineAccessRow struct {
++	title         string
++	subtitle      string
++	startIcon     string
++	removeTooltip string
++	sensitive     bool
++	onActivate    func()
++	onRemove      func()
++}
++
++type machineAccessRowItem struct {
++	gobject.Object
++
++	machineAccessRow
++}
++
++var destroyMachineAccessModel glib.DestroyNotify = func(uintptr) {}
++
++func newMachineAccessRowItem(row machineAccessRow) machineAccessRowItem {
++	obj := gobject.NewObjectWithProperties(gTypeMachineAccessRowItem, 0, nil, nil)
++
++	var v machineAccessRowItem
++	obj.Cast(&v)
++
++	item := (*machineAccessRowItem)(unsafe.Pointer(obj.GetData(dataKeyGoInstance)))
++	item.machineAccessRow = row
++
++	return v
++}
++
++func appendMachineAccessRowItem(model *gio.ListStore, item machineAccessRowItem) {
++	model.Append(&item.Object)
++	item.Unref()
++}
++
+ type MachinePageActions struct {
+-	OnInstall       func(name string)
+-	OnCancelInstall func(name string)
+-	OnStart         func(name string)
+-	OnStop          func(name string)
+-	OnRemoteDesktop func(name string)
+-	OnSerialConsole func(name string)
+-	OnSSH           func(name string)
++	OnInstall         func(name string)
++	OnCancelInstall   func(name string)
++	OnStart           func(name string)
++	OnStop            func(name string)
++	OnRemoteDesktop   func(name string)
++	OnSerialConsole   func(name string)
++	OnSSH             func(name string)
++	OnShareFolder     func(name string)
++	OnAddUSBDevice    func(name string)
++	OnAddUSBHub       func(name string)
++	OnRemoveShare     func(name string, mount string)
++	OnRemoveUSBDevice func(name string, id string)
++	OnRemoveUSBHub    func(name string, address string)
+ }
+ 
+ type MachinePage struct {
+@@ -84,8 +124,6 @@ 	usageMemoryRow      *adw.ActionRow
+ 	usageDiskRow        *adw.ActionRow
+ 	usageNetworkRow     *adw.ActionRow
+ 	usageGraphicsRow    *adw.ActionRow
+-	storageDiskRow      *adw.ActionRow
+-	storageOpenButton   *gtk.Button
+ 	installButton       *gtk.Button
+ 	startButton         *gtk.Button
+ 	stopButton          *gtk.Button
+@@ -101,7 +139,12 @@ 	remoteDesktopRow *adw.ActionRow
+ 	serialConsoleRow *adw.ActionRow
+ 	sshRow           *adw.ActionRow
+ 
+-	callbacks []interface{}
++	sharedFoldersGroup *adw.PreferencesGroup
++	usbDevicesGroup    *adw.PreferencesGroup
++	usbHubsGroup       *adw.PreferencesGroup
++
++	callbacks       []interface{}
++	accessCallbacks []interface{}
+ }
+ 
+ func NewMachinePage(info state.MachineInfo, machinesFolder string, window *gtk.Window, log *slog.Logger, actions MachinePageActions) MachinePage {
+@@ -116,17 +159,6 @@ 	page.log = log
+ 	page.machinesFolder = machinesFolder
+ 	page.actions = actions
+ 
+-	onOpenFolder := func(gtk.Button) {
+-		folder := filepath.Dir(page.storageDiskRow.GetSubtitle())
+-		if _, err := os.Stat(folder); err != nil {
+-			folder = page.machinesFolder
+-		}
+-
+-		gtk.ShowUri(page.window, gio.FileNewForPath(folder).GetUri(), 0)
+-	}
+-	page.callbacks = append(page.callbacks, &onOpenFolder)
+-	page.storageOpenButton.ConnectClicked(&onOpenFolder)
+-
+ 	onInstall := func(gtk.Button) {
+ 		if page.actions.OnInstall != nil {
+ 			page.actions.OnInstall(page.machineName)
+@@ -212,7 +244,6 @@ 	p.NavigationPage.SetTitle(info.Name)
+ 	p.NavigationPage.SetTag(machinePageTag(info.Name))
+ 
+ 	p.overviewStateRow.SetSubtitle(status)
+-	p.storageDiskRow.SetSubtitle(filepath.Join(p.machinesFolder, info.Name, "disk.qcow2"))
+ 
+ 	p.refreshUsage(info)
+ 	p.refreshAccess(info)
+@@ -306,9 +337,198 @@ 	}
+ }
+ 
+ func (p *MachinePage) refreshAccess(info state.MachineInfo) {
+-	p.remoteDesktopRow.SetSensitive(info.Access.OpenRemoteDesktop)
+-	p.serialConsoleRow.SetSensitive(info.Access.OpenSerialConsole)
+-	p.sshRow.SetSensitive(info.Access.OpenSSH)
++	for _, callback := range p.accessCallbacks {
++		if err := glib.UnrefCallback(callback); err != nil {
++			p.log.Error("Could not unref callback", "err", err)
++		}
++	}
++	p.accessCallbacks = p.accessCallbacks[:0]
++
++	actions := info.Access
++	p.remoteDesktopRow.SetSensitive(actions.OpenRemoteDesktop)
++	p.serialConsoleRow.SetSensitive(actions.OpenSerialConsole)
++	p.sshRow.SetSensitive(actions.OpenSSH)
++
++	p.refreshSharedFolders(info.Shares, actions.AddShare, actions.RemoveShare)
++	p.refreshUSBDevices(info.Devices, actions.AddUSBDevice, actions.RemoveUSBDevice)
++	p.refreshUSBHubs(info.Hubs, actions.AddUSBHub, actions.RemoveUSBHub)
++}
++
++func (p *MachinePage) refreshSharedFolders(shares []state.SharedFolder, addable bool, removable bool) {
++	rows := make([]machineAccessRow, 0, len(shares))
++	for _, share := range shares {
++		mount := share.Mount
++		subtitle := share.Mount
++		if share.ReadOnly {
++			subtitle = L("Read-only") + ", " + subtitle
++		}
++		rows = append(rows, machineAccessRow{
++			title:         share.HostPath,
++			subtitle:      subtitle,
++			removeTooltip: L("Stop Sharing"),
++			sensitive:     removable,
++			onRemove: func() {
++				if p.actions.OnRemoveShare != nil {
++					p.actions.OnRemoveShare(p.machineName, mount)
++				}
++			},
++		})
++	}
++
++	p.refreshMachineAccessGroup(p.sharedFoldersGroup, rows, L("No Shared Folders"), machineAccessRow{
++		title:     L("_Share a Folder..."),
++		startIcon: "folder-new-symbolic",
++		sensitive: addable,
++		onActivate: func() {
++			if p.actions.OnShareFolder != nil {
++				p.actions.OnShareFolder(p.machineName)
++			}
++		},
++	})
++}
++
++func (p *MachinePage) refreshUSBDevices(devices []state.USBDevice, addable bool, removable bool) {
++	rows := make([]machineAccessRow, 0, len(devices))
++	for _, device := range devices {
++		id := device.ID
++		title := device.Name
++		if title == "" {
++			title = device.ID
++		}
++		subtitle := device.Address
++		if subtitle == "" {
++			subtitle = device.ID
++		}
++		if device.Disconnected {
++			subtitle += ", " + L("Disconnected")
++		}
++		rows = append(rows, machineAccessRow{
++			title:         title,
++			subtitle:      subtitle,
++			removeTooltip: L("Remove USB Device"),
++			sensitive:     removable,
++			onRemove: func() {
++				if p.actions.OnRemoveUSBDevice != nil {
++					p.actions.OnRemoveUSBDevice(p.machineName, id)
++				}
++			},
++		})
++	}
++
++	p.refreshMachineAccessGroup(p.usbDevicesGroup, rows, L("No USB Devices"), machineAccessRow{
++		title:     L("_Add USB Device..."),
++		startIcon: "list-add-symbolic",
++		sensitive: addable,
++		onActivate: func() {
++			if p.actions.OnAddUSBDevice != nil {
++				p.actions.OnAddUSBDevice(p.machineName)
++			}
++		},
++	})
++}
++
++func (p *MachinePage) refreshUSBHubs(hubs []state.USBHub, addable bool, removable bool) {
++	rows := make([]machineAccessRow, 0, len(hubs))
++	for _, hub := range hubs {
++		address := hub.Address
++		rows = append(rows, machineAccessRow{
++			title:         hub.Name,
++			subtitle:      hub.Address,
++			removeTooltip: L("Remove USB Hub"),
++			sensitive:     removable,
++			onRemove: func() {
++				if p.actions.OnRemoveUSBHub != nil {
++					p.actions.OnRemoveUSBHub(p.machineName, address)
++				}
++			},
++		})
++	}
++
++	p.refreshMachineAccessGroup(p.usbHubsGroup, rows, L("No USB Hubs"), machineAccessRow{
++		title:     L("_Add USB Hub..."),
++		startIcon: "list-add-symbolic",
++		sensitive: addable,
++		onActivate: func() {
++			if p.actions.OnAddUSBHub != nil {
++				p.actions.OnAddUSBHub(p.machineName)
++			}
++		},
++	})
++}
++
++func (p *MachinePage) refreshMachineAccessGroup(group *adw.PreferencesGroup, rows []machineAccessRow, emptyTitle string, addRow machineAccessRow) {
++	model := gio.NewListStore(gTypeMachineAccessRowItem)
++
++	for _, row := range rows {
++		appendMachineAccessRowItem(model, newMachineAccessRowItem(row))
++	}
++	if len(rows) == 0 {
++		appendMachineAccessRowItem(model, newMachineAccessRowItem(machineAccessRow{title: emptyTitle}))
++	}
++	appendMachineAccessRowItem(model, newMachineAccessRowItem(addRow))
++
++	p.bindMachineAccessModel(group, model)
++}
++
++func (p *MachinePage) bindMachineAccessModel(group *adw.PreferencesGroup, model *gio.ListStore) {
++	createRow := gtk.ListBoxCreateWidgetFunc(p.createMachineAccessRow)
++	p.accessCallbacks = append(p.accessCallbacks, &createRow)
++
++	group.BindModel(model, &createRow, 0, &destroyMachineAccessModel)
++	model.Unref()
++}
++
++func (p *MachinePage) createMachineAccessRow(itemPtr uintptr, _ uintptr) uintptr {
++	obj := gobject.ObjectNewFromInternalPtr(itemPtr)
++	item := (*machineAccessRowItem)(unsafe.Pointer(obj.GetData(dataKeyGoInstance)))
++
++	if item.onActivate != nil {
++		row := adw.NewButtonRow()
++		row.SetTitle(item.title)
++		row.SetUseUnderline(true)
++		row.SetStartIconName(item.startIcon)
++		row.SetSensitive(item.sensitive)
++
++		onActivate := func(adw.ButtonRow) {
++			item.onActivate()
++		}
++		p.accessCallbacks = append(p.accessCallbacks, &onActivate)
++		row.ConnectActivated(&onActivate)
++
++		return row.GoPointer()
++	}
++
++	if item.onRemove == nil {
++		row := adw.NewActionRow()
++		row.SetTitle(item.title)
++		row.AddCssClass("dim-label")
++		row.SetSensitive(false)
++
++		return row.GoPointer()
++	}
++
++	row := adw.NewActionRow()
++	row.SetUseMarkup(false)
++	row.SetSubtitleSelectable(true)
++	row.SetTitle(item.title)
++	row.SetSubtitle(item.subtitle)
++
++	button := gtk.NewButton()
++	button.SetIconName("user-trash-symbolic")
++	button.SetTooltipText(item.removeTooltip)
++	button.SetValign(gtk.AlignCenterValue)
++	button.SetHasFrame(false)
++	button.AddCssClass("destructive-action")
++	button.SetSensitive(item.sensitive)
++	row.AddSuffix(&button.Widget)
++
++	onRemove := func(gtk.Button) {
++		item.onRemove()
++	}
++	p.accessCallbacks = append(p.accessCallbacks, &onRemove)
++	button.ConnectClicked(&onRemove)
++
++	return row.GoPointer()
+ }
+ 
+ func machineConfigurationEditable(status state.MachineStatus) bool {
+@@ -611,6 +831,47 @@ }
+ 
+ func init() {
+ 	var classInit gobject.ClassInitFunc = func(tc *gobject.TypeClass, u uintptr) {
++		objClass := (*gobject.ObjectClass)(unsafe.Pointer(tc))
++
++		objClass.OverrideConstructed(func(o *gobject.Object) {
++			parentObjClass := (*gobject.ObjectClass)(unsafe.Pointer(tc.PeekParent()))
++			parentObjClass.GetConstructed()(o)
++
++			var parent gobject.Object
++			o.Cast(&parent)
++
++			item := &machineAccessRowItem{
++				Object: parent,
++			}
++
++			var pinner runtime.Pinner
++			pinner.Pin(item)
++
++			var cleanupCallback glib.DestroyNotify = func(data uintptr) {
++				pinner.Unpin()
++			}
++			o.SetDataFull(dataKeyGoInstance, uintptr(unsafe.Pointer(item)), &cleanupCallback)
++		})
++	}
++
++	var instanceInit gobject.InstanceInitFunc = func(ti *gobject.TypeInstance, tc *gobject.TypeClass) {}
++
++	var parentQuery gobject.TypeQuery
++	gobject.NewTypeQuery(gobject.TypeObjectVal, &parentQuery)
++
++	gTypeMachineAccessRowItem = gobject.TypeRegisterStaticSimple(
++		parentQuery.Type,
++		"PhialMachineAccessRowItem",
++		parentQuery.ClassSize,
++		&classInit,
++		parentQuery.InstanceSize,
++		&instanceInit,
++		0,
++	)
++}
++
++func init() {
++	var classInit gobject.ClassInitFunc = func(tc *gobject.TypeClass, u uintptr) {
+ 		typeClass := (*gtk.WidgetClass)(unsafe.Pointer(tc))
+ 		typeClass.SetTemplateFromResource(resources.ResourceMachinePageUIPath)
+ 		typeClass.BindTemplateChildFull("machine_title", false, 0)
+@@ -623,8 +884,6 @@ 		typeClass.BindTemplateChildFull("usage_memory_row", false, 0)
+ 		typeClass.BindTemplateChildFull("usage_disk_row", false, 0)
+ 		typeClass.BindTemplateChildFull("usage_network_row", false, 0)
+ 		typeClass.BindTemplateChildFull("usage_graphics_row", false, 0)
+-		typeClass.BindTemplateChildFull("storage_disk_row", false, 0)
+-		typeClass.BindTemplateChildFull("storage_open_button", false, 0)
+ 		typeClass.BindTemplateChildFull("install_button", false, 0)
+ 		typeClass.BindTemplateChildFull("start_button", false, 0)
+ 		typeClass.BindTemplateChildFull("stop_button", false, 0)
+@@ -637,6 +896,9 @@ 		typeClass.BindTemplateChildFull("install_group", false, 0)
+ 		typeClass.BindTemplateChildFull("remote_desktop_row", false, 0)
+ 		typeClass.BindTemplateChildFull("serial_console_row", false, 0)
+ 		typeClass.BindTemplateChildFull("ssh_row", false, 0)
++		typeClass.BindTemplateChildFull("shared_folders_group", false, 0)
++		typeClass.BindTemplateChildFull("usb_devices_group", false, 0)
++		typeClass.BindTemplateChildFull("usb_hubs_group", false, 0)
+ 
+ 		objClass := (*gobject.ObjectClass)(unsafe.Pointer(tc))
+ 
+@@ -660,8 +922,6 @@ 				usageMemoryRow      adw.ActionRow
+ 				usageDiskRow        adw.ActionRow
+ 				usageNetworkRow     adw.ActionRow
+ 				usageGraphicsRow    adw.ActionRow
+-				storageDiskRow      adw.ActionRow
+-				storageOpenButton   gtk.Button
+ 				installButton       gtk.Button
+ 				startButton         gtk.Button
+ 				stopButton          gtk.Button
+@@ -674,6 +934,9 @@ 				installGroup        adw.PreferencesGroup
+ 				remoteDesktopRow    adw.ActionRow
+ 				serialConsoleRow    adw.ActionRow
+ 				sshRow              adw.ActionRow
++				sharedFoldersGroup  adw.PreferencesGroup
++				usbDevicesGroup     adw.PreferencesGroup
++				usbHubsGroup        adw.PreferencesGroup
+ 			)
+ 
+ 			parent.Widget.GetTemplateChild(
+@@ -718,14 +981,6 @@ 				"usage_graphics_row",
+ 			).Cast(&usageGraphicsRow)
+ 			parent.Widget.GetTemplateChild(
+ 				gTypeMachinePage,
+-				"storage_disk_row",
+-			).Cast(&storageDiskRow)
+-			parent.Widget.GetTemplateChild(
+-				gTypeMachinePage,
+-				"storage_open_button",
+-			).Cast(&storageOpenButton)
+-			parent.Widget.GetTemplateChild(
+-				gTypeMachinePage,
+ 				"install_button",
+ 			).Cast(&installButton)
+ 			parent.Widget.GetTemplateChild(
+@@ -772,6 +1027,18 @@ 			parent.Widget.GetTemplateChild(
+ 				gTypeMachinePage,
+ 				"ssh_row",
+ 			).Cast(&sshRow)
++			parent.Widget.GetTemplateChild(
++				gTypeMachinePage,
++				"shared_folders_group",
++			).Cast(&sharedFoldersGroup)
++			parent.Widget.GetTemplateChild(
++				gTypeMachinePage,
++				"usb_devices_group",
++			).Cast(&usbDevicesGroup)
++			parent.Widget.GetTemplateChild(
++				gTypeMachinePage,
++				"usb_hubs_group",
++			).Cast(&usbHubsGroup)
+ 
+ 			p := &MachinePage{
+ 				NavigationPage: parent,
+@@ -786,8 +1053,6 @@ 				usageMemoryRow:      &usageMemoryRow,
+ 				usageDiskRow:        &usageDiskRow,
+ 				usageNetworkRow:     &usageNetworkRow,
+ 				usageGraphicsRow:    &usageGraphicsRow,
+-				storageDiskRow:      &storageDiskRow,
+-				storageOpenButton:   &storageOpenButton,
+ 				installButton:       &installButton,
+ 				startButton:         &startButton,
+ 				stopButton:          &stopButton,
+@@ -802,7 +1067,12 @@ 				remoteDesktopRow: &remoteDesktopRow,
+ 				serialConsoleRow: &serialConsoleRow,
+ 				sshRow:           &sshRow,
+ 
+-				callbacks: []interface{}{},
++				sharedFoldersGroup: &sharedFoldersGroup,
++				usbDevicesGroup:    &usbDevicesGroup,
++				usbHubsGroup:       &usbHubsGroup,
++
++				callbacks:       []interface{}{},
++				accessCallbacks: []interface{}{},
+ 			}
+ 
+ 			var pinner runtime.Pinner
+@@ -810,6 +1080,12 @@ 			pinner.Pin(p)
+ 
+ 			var cleanupCallback glib.DestroyNotify = func(data uintptr) {
+ 				for _, callback := range p.callbacks {
++					if err := glib.UnrefCallback(callback); err != nil {
++						p.log.Error("Could not unref callback", "err", err)
++					}
++				}
++
++				for _, callback := range p.accessCallbacks {
+ 					if err := glib.UnrefCallback(callback); err != nil {
+ 						p.log.Error("Could not unref callback", "err", err)
+ 					}
+diff --git a/internal/components/main_window.go b/internal/components/main_window.go
+index 0ba64b4164a88093be984b0995f0e4f9782323a9..416f9216ba32bf34bb68df182373a300be0f274e 100644
+--- a/internal/components/main_window.go
++++ b/internal/components/main_window.go
+@@ -6,6 +6,7 @@ 	"fmt"
+ 	"log/slog"
+ 	"os"
+ 	"path"
++	"path/filepath"
+ 	"runtime"
+ 	"strconv"
+ 	"strings"
+@@ -73,19 +74,25 @@
+ 	createMachineDialog *CreateMachineDialog
+ 	createMachineAction *gio.SimpleAction
+ 
+-	installMachineDialog  *InstallMachineDialog
+-	machineSettingsDialog *MachineSettingsDialog
+-	editMachineAction     *gio.SimpleAction
+-	machineLogsAction     *gio.SimpleAction
+-	remoteDesktopAction   *gio.SimpleAction
+-	serialConsoleAction   *gio.SimpleAction
+-	sshAction             *gio.SimpleAction
++	installMachineDialog      *InstallMachineDialog
++	machineSettingsDialog     *MachineSettingsDialog
++	editMachineAction         *gio.SimpleAction
++	machineLogsAction         *gio.SimpleAction
++	remoteDesktopAction       *gio.SimpleAction
++	serialConsoleAction       *gio.SimpleAction
++	sshAction                 *gio.SimpleAction
++	openStorageLocationAction *gio.SimpleAction
++	shareFolderAction         *gio.SimpleAction
++	addUSBDeviceAction        *gio.SimpleAction
++	addUSBHubAction           *gio.SimpleAction
+ 
+ 	addTokenDialog      *AddTokenDialog
+ 	grantDialog         *GrantDialog
+ 	remoteDesktopDialog *RemoteDesktopDialog
+ 	serialConsoleDialog *SerialConsoleDialog
+ 	sshDialog           *SSHDialog
++	shareFolderDialog   *ShareFolderDialog
++	usbDialog           *USBDialog
+ 
+ 	preferencesAction *gio.SimpleAction
+ 
+@@ -216,6 +223,55 @@ 	sshAction.SetEnabled(false)
+ 	window.sshAction = sshAction
+ 	window.AddAction(sshAction)
+ 
++	openStorageLocationAction := gio.NewSimpleAction("openStorageLocation", nil)
++	onOpenStorageLocation := func(gio.SimpleAction, uintptr) {
++		window.withCurrentMachine(func(info state.MachineInfo) {
++			folder := filepath.Join(window.machinesFolder(), info.Name)
++			gtk.ShowUri(&window.ApplicationWindow.Window, gio.FileNewForPath(folder).GetUri(), 0)
++		})
++	}
++	window.callbacks = append(window.callbacks, &onOpenStorageLocation)
++	openStorageLocationAction.ConnectActivate(&onOpenStorageLocation)
++	openStorageLocationAction.SetEnabled(false)
++	window.openStorageLocationAction = openStorageLocationAction
++	window.AddAction(openStorageLocationAction)
++
++	shareFolderAction := gio.NewSimpleAction("shareFolder", nil)
++	onShareFolder := func(gio.SimpleAction, uintptr) {
++		window.withCurrentMachine(func(info state.MachineInfo) {
++			window.shareFolderDialog.Open(info.Name)
++		})
++	}
++	window.callbacks = append(window.callbacks, &onShareFolder)
++	shareFolderAction.ConnectActivate(&onShareFolder)
++	shareFolderAction.SetEnabled(false)
++	window.shareFolderAction = shareFolderAction
++	window.AddAction(shareFolderAction)
++
++	addUSBDeviceAction := gio.NewSimpleAction("addUSBDevice", nil)
++	onAddUSBDevice := func(gio.SimpleAction, uintptr) {
++		window.withCurrentMachine(func(info state.MachineInfo) {
++			window.usbDialog.OpenDevices(info.Name, &window.ApplicationWindow.Widget)
++		})
++	}
++	window.callbacks = append(window.callbacks, &onAddUSBDevice)
++	addUSBDeviceAction.ConnectActivate(&onAddUSBDevice)
++	addUSBDeviceAction.SetEnabled(false)
++	window.addUSBDeviceAction = addUSBDeviceAction
++	window.AddAction(addUSBDeviceAction)
++
++	addUSBHubAction := gio.NewSimpleAction("addUSBHub", nil)
++	onAddUSBHub := func(gio.SimpleAction, uintptr) {
++		window.withCurrentMachine(func(info state.MachineInfo) {
++			window.usbDialog.OpenHubs(info.Name, &window.ApplicationWindow.Widget)
++		})
++	}
++	window.callbacks = append(window.callbacks, &onAddUSBHub)
++	addUSBHubAction.ConnectActivate(&onAddUSBHub)
++	addUSBHubAction.SetEnabled(false)
++	window.addUSBHubAction = addUSBHubAction
++	window.AddAction(addUSBHubAction)
++
+ 	addTokenDialog := NewAddTokenDialog(window.ctx, window.store, window.log)
+ 	window.addTokenDialog = (*AddTokenDialog)(unsafe.Pointer(addTokenDialog.Widget.GetData(dataKeyGoInstance)))
+ 
+@@ -230,6 +286,12 @@ 	window.serialConsoleDialog = (*SerialConsoleDialog)(unsafe.Pointer(serialConsoleDialog.Widget.GetData(dataKeyGoInstance)))
+ 
+ 	sshDialog := NewSSHDialog(window.log, window.toast)
+ 	window.sshDialog = (*SSHDialog)(unsafe.Pointer(sshDialog.Widget.GetData(dataKeyGoInstance)))
++
++	shareFolderDialog := NewShareFolderDialog(window.ctx, window.store, window.log, window.toast, &window.ApplicationWindow.Widget)
++	window.shareFolderDialog = (*ShareFolderDialog)(unsafe.Pointer(shareFolderDialog.Widget.GetData(dataKeyGoInstance)))
++
++	usbDialog := NewUSBDialog(window.ctx, window.store, window.log, window.toast)
++	window.usbDialog = (*USBDialog)(unsafe.Pointer(usbDialog.Widget.GetData(dataKeyGoInstance)))
+ 
+ 	createMachineAction := gio.NewSimpleAction("newMachine", nil)
+ 	onCreateMachine := func(gio.SimpleAction, uintptr) {
+@@ -354,6 +416,105 @@ 	dialog.ConnectResponse(&onResponse)
+ 	dialog.Present(&w.ApplicationWindow.Widget)
+ }
+ 
++func (w *MainWindow) confirmRemoveShare(name string, mount string) {
++	hostPath := mount
++	if info, ok := w.machineInfo(name); ok {
++		for _, share := range info.Shares {
++			if share.Mount == mount {
++				hostPath = share.HostPath
++
++				break
++			}
++		}
++	}
++
++	w.confirmRemoval(
++		L("Stop Sharing Folder?"),
++		fmt.Sprintf(L("This stops sharing %s with %s."), hostPath, name),
++		L("_Stop Sharing"),
++		L("Could not stop sharing folder"),
++		L("Folder sharing stopped"),
++		func() error {
++			return w.store.RemoveShare(w.ctx, name, mount)
++		},
++	)
++}
++
++func (w *MainWindow) confirmRemoveUSBDevice(name string, id string) {
++	deviceName := id
++	if info, ok := w.machineInfo(name); ok {
++		for _, device := range info.Devices {
++			if device.ID == id {
++				deviceName = device.Name
++
++				break
++			}
++		}
++	}
++
++	w.confirmRemoval(
++		L("Remove USB Device?"),
++		fmt.Sprintf(L("This removes %s from %s."), deviceName, name),
++		L("_Remove"),
++		L("Could not remove USB device"),
++		L("USB device removed"),
++		func() error {
++			return w.store.RemoveUSBDevice(w.ctx, name, id)
++		},
++	)
++}
++
++func (w *MainWindow) confirmRemoveUSBHub(name string, address string) {
++	hubName := address
++	if info, ok := w.machineInfo(name); ok {
++		for _, hub := range info.Hubs {
++			if hub.Address == address {
++				hubName = hub.Name
++
++				break
++			}
++		}
++	}
++
++	w.confirmRemoval(
++		L("Remove USB Hub?"),
++		fmt.Sprintf(L("This removes %s from %s."), hubName, name),
++		L("_Remove"),
++		L("Could not remove USB hub"),
++		L("USB hub removed"),
++		func() error {
++			return w.store.RemoveUSBHub(w.ctx, name, address)
++		},
++	)
++}
++
++func (w *MainWindow) confirmRemoval(title string, body string, verb string, errorMessage string, successMessage string, remove func() error) {
++	dialog := adw.NewAlertDialog(title, body)
++	dialog.SetBodyUseMarkup(false)
++	dialog.AddResponse("cancel", L("_Cancel"))
++	dialog.AddResponse("remove", verb)
++	dialog.SetResponseAppearance("remove", adw.ResponseDestructiveValue)
++	dialog.SetCloseResponse("cancel")
++
++	var onResponse func(adw.AlertDialog, string)
++	onResponse = func(_ adw.AlertDialog, response string) {
++		if response != "remove" {
++			return
++		}
++
++		if err := remove(); err != nil {
++			w.log.Error(errorMessage, "err", err)
++			w.toast(errorMessage)
++
++			return
++		}
++		w.toast(successMessage)
++	}
++	w.callbacks = append(w.callbacks, &onResponse)
++	dialog.ConnectResponse(&onResponse)
++	dialog.Present(&w.ApplicationWindow.Widget)
++}
++
+ func (w *MainWindow) secret(name string) (state.Secret, bool) {
+ 	for _, secret := range w.store.Secrets() {
+ 		if secret.Name == name {
+@@ -493,6 +654,24 @@ 					},
+ 					OnStop: func(name string) {
+ 						w.confirmStop(name)
+ 					},
++					OnShareFolder: func(name string) {
++						w.shareFolderDialog.Open(name)
++					},
++					OnAddUSBDevice: func(name string) {
++						w.usbDialog.OpenDevices(name, &w.ApplicationWindow.Widget)
++					},
++					OnAddUSBHub: func(name string) {
++						w.usbDialog.OpenHubs(name, &w.ApplicationWindow.Widget)
++					},
++					OnRemoveShare: func(name string, mount string) {
++						w.confirmRemoveShare(name, mount)
++					},
++					OnRemoveUSBDevice: func(name string, id string) {
++						w.confirmRemoveUSBDevice(name, id)
++					},
++					OnRemoveUSBHub: func(name string, address string) {
++						w.confirmRemoveUSBHub(name, address)
++					},
+ 				},
+ 			)
+ 			page = (*MachinePage)(unsafe.Pointer(machinePage.Widget.GetData(dataKeyGoInstance)))
+@@ -536,6 +715,10 @@ 		w.editMachineAction,
+ 		w.remoteDesktopAction,
+ 		w.serialConsoleAction,
+ 		w.sshAction,
++		w.openStorageLocationAction,
++		w.shareFolderAction,
++		w.addUSBDeviceAction,
++		w.addUSBHubAction,
+ 	} {
+ 		action.SetEnabled(false)
+ 	}
+@@ -550,6 +733,10 @@ 	w.editMachineAction.SetEnabled(machineConfigurationEditable(info.Status))
+ 	w.remoteDesktopAction.SetEnabled(info.Access.OpenRemoteDesktop)
+ 	w.serialConsoleAction.SetEnabled(info.Access.OpenSerialConsole)
+ 	w.sshAction.SetEnabled(info.Access.OpenSSH)
++	w.openStorageLocationAction.SetEnabled(true)
++	w.shareFolderAction.SetEnabled(info.Access.AddShare)
++	w.addUSBDeviceAction.SetEnabled(info.Access.AddUSBDevice)
++	w.addUSBHubAction.SetEnabled(info.Access.AddUSBHub)
+ }
+ 
+ func (w *MainWindow) openMachineLog(name string) error {
+@@ -832,6 +1019,14 @@ 				}
+ 
+ 				if w.sshDialog != nil {
+ 					w.sshDialog.Widget.Object.Unref()
++				}
++
++				if w.shareFolderDialog != nil {
++					w.shareFolderDialog.Widget.Object.Unref()
++				}
++
++				if w.usbDialog != nil {
++					w.usbDialog.Widget.Object.Unref()
+ 				}
+ 
+ 				pinner.Unpin()
+diff --git a/internal/components/share_folder_dialog.go b/internal/components/share_folder_dialog.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..4165bff6da7b3f9cd031ef097910559dcdf198f1
+--- /dev/null
++++ b/internal/components/share_folder_dialog.go
+@@ -0,0 +1,204 @@
++package components
++
++import (
++	"context"
++	"log/slog"
++	"runtime"
++	"strings"
++	"unsafe"
++
++	"codeberg.org/pojntfx/phial/assets/resources"
++	"codeberg.org/pojntfx/phial/pkg/state"
++	"codeberg.org/puregotk/puregotk/v4/adw"
++	"codeberg.org/puregotk/puregotk/v4/glib"
++	"codeberg.org/puregotk/puregotk/v4/gobject"
++	"codeberg.org/puregotk/puregotk/v4/gtk"
++	. "github.com/pojntfx/go-gettext/pkg/i18n"
++)
++
++var gTypeShareFolderDialog gobject.Type
++
++type ShareFolderDialog struct {
++	adw.Dialog
++
++	ctx      context.Context
++	store    *state.Store
++	log      *slog.Logger
++	onNotice func(string)
++	parent   *gtk.Widget
++
++	machineName        string
++	hostPath           string
++	title              *adw.WindowTitle
++	hostFolderRow      *adw.ActionRow
++	chooseFolderButton *gtk.Button
++	mountRow           *adw.EntryRow
++	readOnlyRow        *adw.SwitchRow
++	shareButton        *gtk.Button
++
++	callbacks []interface{}
++}
++
++func NewShareFolderDialog(ctx context.Context, store *state.Store, log *slog.Logger, onNotice func(string), parent *gtk.Widget) ShareFolderDialog {
++	obj := gobject.NewObject(gTypeShareFolderDialog, "css-name")
++	gobject.IncreaseRef(obj.GoPointer())
++
++	var v ShareFolderDialog
++	obj.Cast(&v)
++
++	dialog := (*ShareFolderDialog)(unsafe.Pointer(obj.GetData(dataKeyGoInstance)))
++	dialog.ctx = ctx
++	dialog.store = store
++	dialog.log = log
++	dialog.onNotice = onNotice
++	dialog.parent = parent
++
++	onChooseFolder := func(gtk.Button) {
++		callback := chooseFolder(dialog.parent, dialog.log, L("Choose the Host Folder"), dialog.hostPath, func(path string) {
++			dialog.hostPath = path
++			dialog.hostFolderRow.SetSubtitle(path)
++			dialog.validate()
++		})
++		dialog.callbacks = append(dialog.callbacks, &callback)
++	}
++	dialog.callbacks = append(dialog.callbacks, &onChooseFolder)
++	dialog.chooseFolderButton.ConnectClicked(&onChooseFolder)
++
++	onMountChanged := func() {
++		dialog.validate()
++	}
++	dialog.callbacks = append(dialog.callbacks, &onMountChanged)
++	dialog.mountRow.Object.ConnectSignal("changed", &onMountChanged)
++
++	onShare := func(gtk.Button) {
++		share := state.SharedFolder{
++			HostPath: dialog.hostPath,
++			Mount:    dialog.mountRow.GetText(),
++			ReadOnly: dialog.readOnlyRow.GetActive(),
++		}
++		if err := dialog.store.AddShare(dialog.ctx, dialog.machineName, share); err != nil {
++			dialog.reportError(L("Could not share folder"), err)
++
++			return
++		}
++		dialog.notify(L("Folder shared"))
++		dialog.Close()
++	}
++	dialog.callbacks = append(dialog.callbacks, &onShare)
++	dialog.shareButton.ConnectClicked(&onShare)
++
++	return v
++}
++
++func (d *ShareFolderDialog) Open(machineName string) {
++	d.machineName = machineName
++	d.hostPath = ""
++	d.Dialog.SetTitle(L("Share a Folder"))
++	d.title.SetTitle(L("Share a Folder"))
++	d.title.SetSubtitle(machineName)
++	d.hostFolderRow.SetSubtitle(L("No Folder Selected"))
++	d.mountRow.SetText("/mnt/Shared Folder")
++	d.readOnlyRow.SetActive(false)
++	d.validate()
++	d.Dialog.SetContentHeight(-1)
++	d.Present(d.parent)
++	d.chooseFolderButton.GrabFocus()
++}
++
++func (d *ShareFolderDialog) validate() {
++	d.shareButton.SetSensitive(strings.TrimSpace(d.hostPath) != "" && strings.TrimSpace(d.mountRow.GetText()) != "")
++}
++
++func (d *ShareFolderDialog) notify(message string) {
++	if d.onNotice != nil {
++		d.onNotice(message)
++	}
++}
++
++func (d *ShareFolderDialog) reportError(message string, err error) {
++	d.log.Error(message, "err", err)
++	d.notify(message)
++}
++
++func init() {
++	var classInit gobject.ClassInitFunc = func(tc *gobject.TypeClass, u uintptr) {
++		typeClass := (*gtk.WidgetClass)(unsafe.Pointer(tc))
++		typeClass.SetTemplateFromResource(resources.ResourceShareFolderDialogUIPath)
++		typeClass.BindTemplateChildFull("share_folder_title", false, 0)
++		typeClass.BindTemplateChildFull("host_folder_row", false, 0)
++		typeClass.BindTemplateChildFull("choose_folder_button", false, 0)
++		typeClass.BindTemplateChildFull("mount_row", false, 0)
++		typeClass.BindTemplateChildFull("read_only_row", false, 0)
++		typeClass.BindTemplateChildFull("share_button", false, 0)
++
++		objClass := (*gobject.ObjectClass)(unsafe.Pointer(tc))
++		objClass.OverrideConstructed(func(o *gobject.Object) {
++			parentObjClass := (*gobject.ObjectClass)(unsafe.Pointer(tc.PeekParent()))
++			parentObjClass.GetConstructed()(o)
++
++			var parent adw.Dialog
++			o.Cast(&parent)
++			parent.InitTemplate()
++
++			var (
++				title              adw.WindowTitle
++				hostFolderRow      adw.ActionRow
++				chooseFolderButton gtk.Button
++				mountRow           adw.EntryRow
++				readOnlyRow        adw.SwitchRow
++				shareButton        gtk.Button
++			)
++			children := []struct {
++				name   string
++				target gobject.Ptr
++			}{
++				{name: "share_folder_title", target: &title},
++				{name: "host_folder_row", target: &hostFolderRow},
++				{name: "choose_folder_button", target: &chooseFolderButton},
++				{name: "mount_row", target: &mountRow},
++				{name: "read_only_row", target: &readOnlyRow},
++				{name: "share_button", target: &shareButton},
++			}
++			for _, child := range children {
++				parent.Widget.GetTemplateChild(gTypeShareFolderDialog, child.name).Cast(child.target)
++			}
++
++			d := &ShareFolderDialog{
++				Dialog:             parent,
++				title:              &title,
++				hostFolderRow:      &hostFolderRow,
++				chooseFolderButton: &chooseFolderButton,
++				mountRow:           &mountRow,
++				readOnlyRow:        &readOnlyRow,
++				shareButton:        &shareButton,
++				callbacks:          []interface{}{},
++			}
++
++			var pinner runtime.Pinner
++			pinner.Pin(d)
++
++			var cleanupCallback glib.DestroyNotify = func(data uintptr) {
++				for _, callback := range d.callbacks {
++					if err := glib.UnrefCallback(callback); err != nil {
++						d.log.Error("Could not unref callback", "err", err)
++					}
++				}
++				pinner.Unpin()
++			}
++			o.SetDataFull(dataKeyGoInstance, uintptr(unsafe.Pointer(d)), &cleanupCallback)
++		})
++	}
++
++	var instanceInit gobject.InstanceInitFunc = func(ti *gobject.TypeInstance, tc *gobject.TypeClass) {}
++	var parentQuery gobject.TypeQuery
++	gobject.NewTypeQuery(adw.DialogGLibType(), &parentQuery)
++	gTypeShareFolderDialog = gobject.TypeRegisterStaticSimple(
++		parentQuery.Type,
++		"PhialShareFolderDialog",
++		parentQuery.ClassSize,
++		&classInit,
++		parentQuery.InstanceSize,
++		&instanceInit,
++		0,
++	)
++}
+diff --git a/internal/components/usb_dialog.go b/internal/components/usb_dialog.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..a237e9a841fb57786c4e23b5913a681f2ef6ce95
+--- /dev/null
++++ b/internal/components/usb_dialog.go
+@@ -0,0 +1,276 @@
++package components
++
++import (
++	"context"
++	"fmt"
++	"log/slog"
++	"runtime"
++	"strings"
++	"unsafe"
++
++	"codeberg.org/pojntfx/phial/assets/resources"
++	"codeberg.org/pojntfx/phial/pkg/state"
++	"codeberg.org/puregotk/puregotk/v4/adw"
++	"codeberg.org/puregotk/puregotk/v4/glib"
++	"codeberg.org/puregotk/puregotk/v4/gobject"
++	"codeberg.org/puregotk/puregotk/v4/gtk"
++	. "github.com/pojntfx/go-gettext/pkg/i18n"
++)
++
++var gTypeUSBDialog gobject.Type
++
++type USBDialog struct {
++	adw.Dialog
++
++	ctx      context.Context
++	store    *state.Store
++	log      *slog.Logger
++	onNotice func(string)
++
++	machineName string
++	addingHub   bool
++	devices     []state.USBDevice
++	hubs        []state.USBHub
++	title       *adw.WindowTitle
++	choiceRow   *adw.ComboRow
++	manualGroup *adw.PreferencesGroup
++	deviceIDRow *adw.EntryRow
++	addButton   *gtk.Button
++
++	callbacks []interface{}
++}
++
++func NewUSBDialog(ctx context.Context, store *state.Store, log *slog.Logger, onNotice func(string)) USBDialog {
++	obj := gobject.NewObject(gTypeUSBDialog, "css-name")
++	gobject.IncreaseRef(obj.GoPointer())
++
++	var v USBDialog
++	obj.Cast(&v)
++
++	dialog := (*USBDialog)(unsafe.Pointer(obj.GetData(dataKeyGoInstance)))
++	dialog.ctx = ctx
++	dialog.store = store
++	dialog.log = log
++	dialog.onNotice = onNotice
++
++	onChoiceChanged := func(gobject.Object, uintptr) {
++		dialog.validate()
++	}
++	dialog.callbacks = append(dialog.callbacks, &onChoiceChanged)
++	dialog.choiceRow.ConnectNotify(&onChoiceChanged)
++
++	onDeviceIDChanged := func() {
++		dialog.validate()
++	}
++	dialog.callbacks = append(dialog.callbacks, &onDeviceIDChanged)
++	dialog.deviceIDRow.Object.ConnectSignal("changed", &onDeviceIDChanged)
++
++	onAdd := func(gtk.Button) {
++		if dialog.addingHub {
++			dialog.addHub()
++		} else {
++			dialog.addDevice()
++		}
++	}
++	dialog.callbacks = append(dialog.callbacks, &onAdd)
++	dialog.addButton.ConnectClicked(&onAdd)
++
++	return v
++}
++
++func (d *USBDialog) OpenDevices(machineName string, parent *gtk.Widget) {
++	d.machineName = machineName
++	d.addingHub = false
++	d.Dialog.SetTitle(L("Add USB Device"))
++	d.title.SetTitle(L("Add USB Device"))
++	d.title.SetSubtitle(machineName)
++	d.choiceRow.SetTitle(L("_Device"))
++	d.manualGroup.SetVisible(true)
++	d.deviceIDRow.SetText("")
++	d.devices = d.store.AvailableUSBDevices()
++	d.hubs = nil
++
++	labels := make([]string, 0, len(d.devices))
++	for _, device := range d.devices {
++		labels = append(labels, fmt.Sprintf("%s (%s)", device.Name, device.ID))
++	}
++	d.setChoices(labels, L("No USB Devices Attached"))
++	d.Dialog.SetContentHeight(-1)
++	d.Present(parent)
++}
++
++func (d *USBDialog) OpenHubs(machineName string, parent *gtk.Widget) {
++	d.machineName = machineName
++	d.addingHub = true
++	d.Dialog.SetTitle(L("Add USB Hub"))
++	d.title.SetTitle(L("Add USB Hub"))
++	d.title.SetSubtitle(machineName)
++	d.choiceRow.SetTitle(L("_Hub"))
++	d.manualGroup.SetVisible(false)
++	d.deviceIDRow.SetText("")
++	d.hubs = d.store.AvailableUSBHubs()
++	d.devices = nil
++
++	labels := make([]string, 0, len(d.hubs))
++	for _, hub := range d.hubs {
++		labels = append(labels, fmt.Sprintf("%s (%s)", hub.Name, hub.Address))
++	}
++	d.setChoices(labels, L("No USB Hubs Available"))
++	d.Dialog.SetContentHeight(-1)
++	d.Present(parent)
++}
++
++func (d *USBDialog) setChoices(labels []string, emptyLabel string) {
++	if len(labels) == 0 {
++		labels = []string{emptyLabel}
++		d.choiceRow.SetSensitive(false)
++	} else {
++		d.choiceRow.SetSensitive(true)
++	}
++	d.choiceRow.SetModel(gtk.NewStringList(labels))
++	d.choiceRow.SetSelected(0)
++	d.validate()
++}
++
++func (d *USBDialog) validate() {
++	if !d.addingHub && strings.TrimSpace(d.deviceIDRow.GetText()) != "" {
++		d.addButton.SetSensitive(true)
++
++		return
++	}
++
++	selected := int(d.choiceRow.GetSelected())
++	available := selected >= 0 && selected < len(d.devices)
++	if d.addingHub {
++		available = selected >= 0 && selected < len(d.hubs)
++	}
++	d.addButton.SetSensitive(available)
++}
++
++func (d *USBDialog) addDevice() {
++	var device state.USBDevice
++	if id := strings.TrimSpace(d.deviceIDRow.GetText()); id != "" {
++		device = state.USBDevice{ID: id, Name: "USB device " + id}
++	} else {
++		selected := int(d.choiceRow.GetSelected())
++		if selected < 0 || selected >= len(d.devices) {
++			return
++		}
++		device = d.devices[selected]
++	}
++
++	if err := d.store.AddUSBDevice(d.ctx, d.machineName, device); err != nil {
++		d.reportError(L("Could not add USB device"), err)
++
++		return
++	}
++	d.notify(L("USB device added"))
++	d.Close()
++}
++
++func (d *USBDialog) addHub() {
++	selected := int(d.choiceRow.GetSelected())
++	if selected < 0 || selected >= len(d.hubs) {
++		return
++	}
++
++	if err := d.store.AddUSBHub(d.ctx, d.machineName, d.hubs[selected]); err != nil {
++		d.reportError(L("Could not add USB hub"), err)
++
++		return
++	}
++	d.notify(L("USB hub added"))
++	d.Close()
++}
++
++func (d *USBDialog) notify(message string) {
++	if d.onNotice != nil {
++		d.onNotice(message)
++	}
++}
++
++func (d *USBDialog) reportError(message string, err error) {
++	d.log.Error(message, "err", err)
++	d.notify(message)
++}
++
++func init() {
++	var classInit gobject.ClassInitFunc = func(tc *gobject.TypeClass, u uintptr) {
++		typeClass := (*gtk.WidgetClass)(unsafe.Pointer(tc))
++		typeClass.SetTemplateFromResource(resources.ResourceUSBDialogUIPath)
++		typeClass.BindTemplateChildFull("usb_dialog_title", false, 0)
++		typeClass.BindTemplateChildFull("choice_row", false, 0)
++		typeClass.BindTemplateChildFull("manual_group", false, 0)
++		typeClass.BindTemplateChildFull("device_id_row", false, 0)
++		typeClass.BindTemplateChildFull("add_button", false, 0)
++
++		objClass := (*gobject.ObjectClass)(unsafe.Pointer(tc))
++		objClass.OverrideConstructed(func(o *gobject.Object) {
++			parentObjClass := (*gobject.ObjectClass)(unsafe.Pointer(tc.PeekParent()))
++			parentObjClass.GetConstructed()(o)
++
++			var parent adw.Dialog
++			o.Cast(&parent)
++			parent.InitTemplate()
++
++			var (
++				title       adw.WindowTitle
++				choiceRow   adw.ComboRow
++				manualGroup adw.PreferencesGroup
++				deviceIDRow adw.EntryRow
++				addButton   gtk.Button
++			)
++			children := []struct {
++				name   string
++				target gobject.Ptr
++			}{
++				{name: "usb_dialog_title", target: &title},
++				{name: "choice_row", target: &choiceRow},
++				{name: "manual_group", target: &manualGroup},
++				{name: "device_id_row", target: &deviceIDRow},
++				{name: "add_button", target: &addButton},
++			}
++			for _, child := range children {
++				parent.Widget.GetTemplateChild(gTypeUSBDialog, child.name).Cast(child.target)
++			}
++
++			d := &USBDialog{
++				Dialog:      parent,
++				title:       &title,
++				choiceRow:   &choiceRow,
++				manualGroup: &manualGroup,
++				deviceIDRow: &deviceIDRow,
++				addButton:   &addButton,
++				devices:     []state.USBDevice{},
++				hubs:        []state.USBHub{},
++				callbacks:   []interface{}{},
++			}
++
++			var pinner runtime.Pinner
++			pinner.Pin(d)
++
++			var cleanupCallback glib.DestroyNotify = func(data uintptr) {
++				for _, callback := range d.callbacks {
++					if err := glib.UnrefCallback(callback); err != nil {
++						d.log.Error("Could not unref callback", "err", err)
++					}
++				}
++				pinner.Unpin()
++			}
++			o.SetDataFull(dataKeyGoInstance, uintptr(unsafe.Pointer(d)), &cleanupCallback)
++		})
++	}
++
++	var instanceInit gobject.InstanceInitFunc = func(ti *gobject.TypeInstance, tc *gobject.TypeClass) {}
++	var parentQuery gobject.TypeQuery
++	gobject.NewTypeQuery(adw.DialogGLibType(), &parentQuery)
++	gTypeUSBDialog = gobject.TypeRegisterStaticSimple(
++		parentQuery.Type,
++		"PhialUSBDialog",
++		parentQuery.ClassSize,
++		&classInit,
++		parentQuery.InstanceSize,
++		&instanceInit,
++		0,
++	)
++}
+diff --git a/pkg/state/access.go b/pkg/state/access.go
+index e98b023a2b0189a86a2457f3875a094bc6e18a4b..c2ff6b833b5afd7a6333dcb80ea99b7665585ffc 100644
+--- a/pkg/state/access.go
++++ b/pkg/state/access.go
+@@ -1,7 +1,279 @@
+ package state
+ 
++import (
++	"context"
++	"errors"
++	"slices"
++	"strings"
++)
++
++var (
++	ErrCouldNotAddShare      = errors.New("could not add shared folder")
++	ErrCouldNotFindShare     = errors.New("could not find shared folder")
++	ErrCouldNotAddUSBDevice  = errors.New("could not add USB device")
++	ErrCouldNotFindUSBDevice = errors.New("could not find USB device")
++	ErrCouldNotAddUSBHub     = errors.New("could not add USB hub")
++	ErrCouldNotFindUSBHub    = errors.New("could not find USB hub")
++)
++
++type SharedFolder struct {
++	HostPath string
++	Mount    string
++	ReadOnly bool
++}
++
++type USBDevice struct {
++	ID           string
++	Name         string
++	Address      string
++	Disconnected bool
++}
++
++type USBHub struct {
++	Address string
++	Name    string
++}
++
+ type MachineAccessActions struct {
+ 	OpenRemoteDesktop bool
+ 	OpenSerialConsole bool
+ 	OpenSSH           bool
++	AddShare          bool
++	RemoveShare       bool
++	AddUSBDevice      bool
++	RemoveUSBDevice   bool
++	AddUSBHub         bool
++	RemoveUSBHub      bool
++}
++
++// TODO: Remove this mock once actual implementation exists
++var hostUSBDevices = []USBDevice{
++	{ID: "046d:c52b", Name: "Logitech USB Receiver", Address: "1-2.3"},
++	{ID: "1050:0407", Name: "Yubico YubiKey OTP+FIDO+CCID", Address: "1-2.4"},
++	{ID: "0781:5581", Name: "SanDisk Ultra USB 3.0", Address: "1-3.1"},
++}
++
++// TODO: Remove this mock once actual implementation exists
++var hostUSBHubs = []USBHub{
++	{Address: "0000:00:14.0", Name: "Intel Corporation USB3 HUB"},
++	{Address: "0000:00:1a.0", Name: "Intel Corporation USB2 HUB"},
++}
++
++func (s *Store) AvailableUSBDevices() []USBDevice {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++
++	available := make([]USBDevice, 0, len(hostUSBDevices))
++	for _, device := range hostUSBDevices {
++		if !s.usbDeviceAssigned(device.ID) {
++			available = append(available, device)
++		}
++	}
++
++	return available
++}
++
++func (s *Store) AvailableUSBHubs() []USBHub {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++
++	available := make([]USBHub, 0, len(hostUSBHubs))
++	for _, hub := range hostUSBHubs {
++		if !s.usbHubAssigned(hub.Address) {
++			available = append(available, hub)
++		}
++	}
++
++	return available
++}
++
++func (s *Store) AddShare(ctx context.Context, id string, share SharedFolder) error {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++
++	entry, info, err := s.accessMachine(id)
++	if err != nil {
++		return err
++	}
++
++	share.HostPath = strings.TrimSpace(share.HostPath)
++	share.Mount = strings.TrimSpace(share.Mount)
++	if !info.Access.AddShare || share.HostPath == "" || share.Mount == "" {
++		return ErrCouldNotAddShare
++	}
++
++	for _, current := range entry.shares {
++		if current.Mount == share.Mount {
++			return ErrCouldNotAddShare
++		}
++	}
++
++	entry.shares = append(entry.shares, share)
++
++	return s.onChange(ctx)
++}
++
++func (s *Store) RemoveShare(ctx context.Context, id string, mount string) error {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++
++	entry, info, err := s.accessMachine(id)
++	if err != nil {
++		return err
++	}
++	if !info.Access.RemoveShare {
++		return ErrCouldNotFindShare
++	}
++
++	for index, share := range entry.shares {
++		if share.Mount != mount {
++			continue
++		}
++
++		entry.shares = slices.Delete(entry.shares, index, index+1)
++
++		return s.onChange(ctx)
++	}
++
++	return ErrCouldNotFindShare
++}
++
++func (s *Store) AddUSBDevice(ctx context.Context, id string, device USBDevice) error {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++
++	entry, info, err := s.accessMachine(id)
++	if err != nil {
++		return err
++	}
++
++	device.ID = strings.TrimSpace(device.ID)
++	device.Name = strings.TrimSpace(device.Name)
++	device.Address = strings.TrimSpace(device.Address)
++	if !info.Access.AddUSBDevice || device.ID == "" || s.usbDeviceAssigned(device.ID) {
++		return ErrCouldNotAddUSBDevice
++	}
++	if device.Name == "" {
++		device.Name = device.ID
++	}
++
++	entry.devices = append(entry.devices, device)
++
++	return s.onChange(ctx)
++}
++
++func (s *Store) RemoveUSBDevice(ctx context.Context, id string, deviceID string) error {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++
++	entry, info, err := s.accessMachine(id)
++	if err != nil {
++		return err
++	}
++	if !info.Access.RemoveUSBDevice {
++		return ErrCouldNotFindUSBDevice
++	}
++
++	for index, device := range entry.devices {
++		if device.ID != deviceID {
++			continue
++		}
++
++		entry.devices = slices.Delete(entry.devices, index, index+1)
++
++		return s.onChange(ctx)
++	}
++
++	return ErrCouldNotFindUSBDevice
++}
++
++func (s *Store) AddUSBHub(ctx context.Context, id string, hub USBHub) error {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++
++	entry, info, err := s.accessMachine(id)
++	if err != nil {
++		return err
++	}
++
++	hub.Address = strings.TrimSpace(hub.Address)
++	hub.Name = strings.TrimSpace(hub.Name)
++	if !info.Access.AddUSBHub || hub.Address == "" || s.usbHubAssigned(hub.Address) {
++		return ErrCouldNotAddUSBHub
++	}
++	if hub.Name == "" {
++		hub.Name = hub.Address
++	}
++
++	entry.hubs = append(entry.hubs, hub)
++
++	return s.onChange(ctx)
++}
++
++func (s *Store) RemoveUSBHub(ctx context.Context, id string, address string) error {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++
++	entry, info, err := s.accessMachine(id)
++	if err != nil {
++		return err
++	}
++	if !info.Access.RemoveUSBHub {
++		return ErrCouldNotFindUSBHub
++	}
++
++	for index, hub := range entry.hubs {
++		if hub.Address != address {
++			continue
++		}
++
++		entry.hubs = slices.Delete(entry.hubs, index, index+1)
++
++		return s.onChange(ctx)
++	}
++
++	return ErrCouldNotFindUSBHub
++}
++
++func (s *Store) accessMachine(id string) (*machineEntry, MachineInfo, error) {
++	entry, ok := s.machines[id]
++	if !ok {
++		return nil, MachineInfo{}, ErrCouldNotFindMachine
++	}
++
++	status, ok := s.machineStatuses[id]
++	if !ok {
++		status = MachineStatusNotInstalled
++	}
++
++	access, err := entry.machine.AccessActions(s.ctx, entry.ready)
++	if err != nil {
++		return nil, MachineInfo{}, err
++	}
++
++	return entry, MachineInfo{Status: status, Ready: entry.ready, Access: access}, nil
++}
++
++func (s *Store) usbDeviceAssigned(id string) bool {
++	for _, entry := range s.machines {
++		for _, device := range entry.devices {
++			if device.ID == id {
++				return true
++			}
++		}
++	}
++
++	return false
++}
++
++func (s *Store) usbHubAssigned(address string) bool {
++	for _, entry := range s.machines {
++		for _, hub := range entry.hubs {
++			if hub.Address == address {
++				return true
++			}
++		}
++	}
++
++	return false
+ }
+diff --git a/pkg/state/access_test.go b/pkg/state/access_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..dad9ba4a89e6e46146ec1066c1662a8356464947
+--- /dev/null
++++ b/pkg/state/access_test.go
+@@ -0,0 +1,75 @@
++package state
++
++import (
++	"context"
++	"testing"
++
++	"github.com/stretchr/testify/require"
++)
++
++func TestStoreSharedFolders(t *testing.T) {
++	s := newTestingStore(t, func(_ context.Context) (bool, error) { return false, nil })
++	require.NoError(t, s.AddMachine(t.Context(), MachineConfig{Name: "m1"}))
++
++	share := SharedFolder{HostPath: " /home/user/Projects ", Mount: " /mnt/Projects ", ReadOnly: true}
++	require.NoError(t, s.AddShare(t.Context(), "m1", share))
++	require.Equal(t, []SharedFolder{{HostPath: "/home/user/Projects", Mount: "/mnt/Projects", ReadOnly: true}}, s.Machines()[0].Shares)
++	require.ErrorIs(t, s.AddShare(t.Context(), "m1", SharedFolder{HostPath: "/other", Mount: "/mnt/Projects"}), ErrCouldNotAddShare)
++
++	machines := s.Machines()
++	machines[0].Shares[0].HostPath = "/changed"
++	require.Equal(t, "/home/user/Projects", s.Machines()[0].Shares[0].HostPath)
++
++	require.NoError(t, s.Install(t.Context(), "m1"))
++	require.ErrorIs(t, s.AddShare(t.Context(), "m1", SharedFolder{HostPath: "/other", Mount: "/mnt/Other"}), ErrCouldNotAddShare)
++	require.ErrorIs(t, s.RemoveShare(t.Context(), "m1", "/mnt/Projects"), ErrCouldNotFindShare)
++
++	for range InstallSteps {
++		require.NoError(t, s.InstallNext(t.Context(), "m1"))
++	}
++	require.NoError(t, s.RemoveShare(t.Context(), "m1", "/mnt/Projects"))
++	require.Empty(t, s.Machines()[0].Shares)
++	require.ErrorIs(t, s.RemoveShare(t.Context(), "m1", "/mnt/Projects"), ErrCouldNotFindShare)
++}
++
++func TestStoreUSBDeviceAssignment(t *testing.T) {
++	s := newTestingStore(t, func(_ context.Context) (bool, error) { return false, nil })
++	addInstalledTestingMachine(t, s, "m1")
++	addInstalledTestingMachine(t, s, "m2")
++	device := hostUSBDevices[0]
++
++	require.NoError(t, s.AddUSBDevice(t.Context(), "m1", device))
++	require.ErrorIs(t, s.AddUSBDevice(t.Context(), "m2", device), ErrCouldNotAddUSBDevice)
++	for _, available := range s.AvailableUSBDevices() {
++		require.NotEqual(t, device.ID, available.ID)
++	}
++
++	machines := s.Machines()
++	machines[0].Devices[0].Name = "Changed"
++	require.Equal(t, device.Name, s.Machines()[0].Devices[0].Name)
++
++	require.NoError(t, s.Start(t.Context(), "m1"))
++	require.ErrorIs(t, s.RemoveUSBDevice(t.Context(), "m1", device.ID), ErrCouldNotFindUSBDevice)
++	require.NoError(t, s.Started(t.Context(), "m1"))
++	require.NoError(t, s.RemoveUSBDevice(t.Context(), "m1", device.ID))
++	require.NoError(t, s.AddUSBDevice(t.Context(), "m2", device))
++}
++
++func TestStoreUSBHubLifecycle(t *testing.T) {
++	s := newTestingStore(t, func(_ context.Context) (bool, error) { return false, nil })
++	addInstalledTestingMachine(t, s, "m1")
++	hub := hostUSBHubs[0]
++
++	require.NoError(t, s.AddUSBHub(t.Context(), "m1", hub))
++	for _, available := range s.AvailableUSBHubs() {
++		require.NotEqual(t, hub.Address, available.Address)
++	}
++
++	require.NoError(t, s.Start(t.Context(), "m1"))
++	require.NoError(t, s.Started(t.Context(), "m1"))
++	require.ErrorIs(t, s.AddUSBHub(t.Context(), "m1", hostUSBHubs[1]), ErrCouldNotAddUSBHub)
++	require.ErrorIs(t, s.RemoveUSBHub(t.Context(), "m1", hub.Address), ErrCouldNotFindUSBHub)
++	require.NoError(t, s.Stop(t.Context(), "m1"))
++	require.NoError(t, s.Stopped(t.Context(), "m1"))
++	require.NoError(t, s.RemoveUSBHub(t.Context(), "m1", hub.Address))
++}
+diff --git a/pkg/state/constants.go b/pkg/state/constants.go
+index 6eaa445ebad4a5cd70679a27980bb80127a9f07c..494b3d10cfb7824104c5a0f215966ba83e517d67 100644
+--- a/pkg/state/constants.go
++++ b/pkg/state/constants.go
+@@ -103,6 +103,12 @@
+ 	triggerMachineOpenRemoteDesktop machineTrigger = "openRemoteDesktop"
+ 	triggerMachineOpenSerialConsole machineTrigger = "openSerialConsole"
+ 	triggerMachineOpenSSH           machineTrigger = "openSSH"
++	triggerMachineAddShare          machineTrigger = "addShare"
++	triggerMachineRemoveShare       machineTrigger = "removeShare"
++	triggerMachineAddUSBDevice      machineTrigger = "addUSBDevice"
++	triggerMachineRemoveUSBDevice   machineTrigger = "removeUSBDevice"
++	triggerMachineAddUSBHub         machineTrigger = "addUSBHub"
++	triggerMachineRemoveUSBHub      machineTrigger = "removeUSBHub"
+ )
+ 
+ type grantState string
+diff --git a/pkg/state/machine.go b/pkg/state/machine.go
+index 6d6109b618cc568086de313515ea0ef6d5fb424f..5214e9bc4147e17990d5eae5956a257e02b3f330 100644
+--- a/pkg/state/machine.go
++++ b/pkg/state/machine.go
+@@ -57,6 +57,9 @@ 	NetLAN      MachineNetwork
+ 	NetFallback MachineNetwork
+ 	SecureBoot  bool
+ 	HugePages   bool
++	Shares      []SharedFolder
++	Devices     []USBDevice
++	Hubs        []USBHub
+ }
+ 
+ type InstallProgress struct {
+@@ -96,6 +99,9 @@ 	NetLAN          MachineNetwork
+ 	NetFallback     MachineNetwork
+ 	SecureBoot      bool
+ 	HugePages       bool
++	Shares          []SharedFolder
++	Devices         []USBDevice
++	Hubs            []USBHub
+ 	Status          MachineStatus
+ 	Ready           bool
+ 	AgentOutdated   bool
+@@ -150,6 +156,12 @@
+ 	m.machine.
+ 		Configure(machineNotInstalled).
+ 		Permit(triggerMachineInstall, machineInstalling).
++		Ignore(triggerMachineAddShare).
++		Ignore(triggerMachineRemoveShare).
++		Ignore(triggerMachineAddUSBDevice).
++		Ignore(triggerMachineRemoveUSBDevice).
++		Ignore(triggerMachineAddUSBHub).
++		Ignore(triggerMachineRemoveUSBHub).
+ 		OnEntry(m.onNotInstalled)
+ 
+ 	m.machine.
+@@ -204,12 +216,24 @@
+ 	m.machine.
+ 		Configure(machineInstallFailed).
+ 		Permit(triggerMachineInstall, machineInstalling).
++		Ignore(triggerMachineAddShare).
++		Ignore(triggerMachineRemoveShare).
++		Ignore(triggerMachineAddUSBDevice).
++		Ignore(triggerMachineRemoveUSBDevice).
++		Ignore(triggerMachineAddUSBHub).
++		Ignore(triggerMachineRemoveUSBHub).
+ 		OnEntry(m.onInstallFailed)
+ 
+ 	m.machine.
+ 		Configure(machineStopped).
+ 		Permit(triggerMachineStart, machineStarting).
+ 		Permit(triggerMachineUpdateAgent, machineUpdatingAgent).
++		Ignore(triggerMachineAddShare).
++		Ignore(triggerMachineRemoveShare).
++		Ignore(triggerMachineAddUSBDevice).
++		Ignore(triggerMachineRemoveUSBDevice).
++		Ignore(triggerMachineAddUSBHub).
++		Ignore(triggerMachineRemoveUSBHub).
+ 		OnExitWith(triggerMachineUpdateAgent, m.rememberStoppedResume).
+ 		OnEntry(m.onStopped)
+ 
+@@ -228,6 +252,10 @@ 		Permit(triggerMachineUpdateAgent, machineUpdatingAgent).
+ 		Ignore(triggerMachineOpenRemoteDesktop, m.isReady).
+ 		Ignore(triggerMachineOpenSerialConsole).
+ 		Ignore(triggerMachineOpenSSH, m.isReady).
++		Ignore(triggerMachineAddShare).
++		Ignore(triggerMachineRemoveShare).
++		Ignore(triggerMachineAddUSBDevice).
++		Ignore(triggerMachineRemoveUSBDevice).
+ 		OnExitWith(triggerMachineUpdateAgent, m.rememberRunningResume).
+ 		OnEntry(m.onRunning)
+ 
+@@ -256,26 +284,28 @@
+ func (m *Machine) AccessActions(ctx context.Context, ready bool) (MachineAccessActions, error) {
+ 	actions := MachineAccessActions{}
+ 
+-	permitted, err := m.machine.CanFireCtx(ctx, triggerMachineOpenRemoteDesktop, ready)
+-	if err != nil {
+-		return MachineAccessActions{}, err
+-	}
+-
+-	actions.OpenRemoteDesktop = permitted
+-
+-	permitted, err = m.machine.CanFireCtx(ctx, triggerMachineOpenSerialConsole)
+-	if err != nil {
+-		return MachineAccessActions{}, err
+-	}
+-
+-	actions.OpenSerialConsole = permitted
++	for _, access := range []struct {
++		trigger machineTrigger
++		args    []any
++		action  *bool
++	}{
++		{trigger: triggerMachineOpenRemoteDesktop, args: []any{ready}, action: &actions.OpenRemoteDesktop},
++		{trigger: triggerMachineOpenSerialConsole, action: &actions.OpenSerialConsole},
++		{trigger: triggerMachineOpenSSH, args: []any{ready}, action: &actions.OpenSSH},
++		{trigger: triggerMachineAddShare, action: &actions.AddShare},
++		{trigger: triggerMachineRemoveShare, action: &actions.RemoveShare},
++		{trigger: triggerMachineAddUSBDevice, action: &actions.AddUSBDevice},
++		{trigger: triggerMachineRemoveUSBDevice, action: &actions.RemoveUSBDevice},
++		{trigger: triggerMachineAddUSBHub, action: &actions.AddUSBHub},
++		{trigger: triggerMachineRemoveUSBHub, action: &actions.RemoveUSBHub},
++	} {
++		permitted, err := m.machine.CanFireCtx(ctx, access.trigger, access.args...)
++		if err != nil {
++			return MachineAccessActions{}, err
++		}
+ 
+-	permitted, err = m.machine.CanFireCtx(ctx, triggerMachineOpenSSH, ready)
+-	if err != nil {
+-		return MachineAccessActions{}, err
++		*access.action = permitted
+ 	}
+-
+-	actions.OpenSSH = permitted
+ 
+ 	return actions, nil
+ }
+diff --git a/pkg/state/store.go b/pkg/state/store.go
+index b5f208249abbd0d472b0131c79b2c6dc1fecef49..a3c89d3b43c854eeb4e101480d5a719dd1dc00e4 100644
+--- a/pkg/state/store.go
++++ b/pkg/state/store.go
+@@ -38,6 +38,9 @@ 	config         MachineConfig
+ 	machine        *Machine
+ 	install        InstallProgress
+ 	usage          MachineUsage
++	shares         []SharedFolder
++	devices        []USBDevice
++	hubs           []USBHub
+ 	ready          bool
+ 	agentOutdated  bool
+ 	lifecycleTicks int
+@@ -401,6 +404,9 @@
+ 	entry := &machineEntry{
+ 		config:  config,
+ 		install: newInstallProgress(),
++		shares:  slices.Clone(config.Shares),
++		devices: slices.Clone(config.Devices),
++		hubs:    slices.Clone(config.Hubs),
+ 	}
+ 	entry.machine = NewMachine(s.ctx, s.log, &MachineHooks{
+ 		OnStatusChange: func(ctx context.Context, status MachineStatus) error {
+@@ -457,6 +463,9 @@ 			AgentOutdated:   entry.agentOutdated,
+ 			InstallStep:     s.machineInstallSteps[name],
+ 			InstallProgress: entry.install,
+ 			Usage:           entry.usage,
++			Shares:          slices.Clone(entry.shares),
++			Devices:         slices.Clone(entry.devices),
++			Hubs:            slices.Clone(entry.hubs),
+ 			Access:          access,
+ 		})
+ 	}
+@@ -489,6 +498,9 @@ 	}
+ 
+ 	delete(s.machines, id)
+ 	entry.config = config
++	entry.shares = slices.Clone(config.Shares)
++	entry.devices = slices.Clone(config.Devices)
++	entry.hubs = slices.Clone(config.Hubs)
+ 	s.machines[config.Name] = entry
+ 
+ 	if config.Name != id {
+
