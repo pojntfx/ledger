@@ -1,0 +1,1161 @@
+From 6dca36fe69844c73ec6a929e319177b3e3100f58 Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Thu, 03 Dec 2026 12:20:51 +0100
+Subject: [PATCH] feat: Add the Grants page
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/assets/resources/machine-page.blp b/assets/resources/machine-page.blp
+index eb599f914943d4b7e593b0a2cf47b4b098065d05..1416c989acbe4d5e6ca4702a1bbe2b89b0aaf31c 100644
+--- a/assets/resources/machine-page.blp
++++ b/assets/resources/machine-page.blp
+@@ -269,6 +269,17 @@               styles [
+                 "property",
+               ]
+             }
++
++            Adw.ActionRow view_grants_row {
++              title: _("View Grants");
++              use-underline: true;
++              activatable: true;
++
++              [suffix]
++              Image {
++                icon-name: "go-next-symbolic";
++              }
++            }
+           }
+ 
+           Adw.PreferencesGroup {
+diff --git a/assets/resources/window.blp b/assets/resources/window.blp
+index e4f7a5cd5a7e150c92ba2eefd1fcf38f3bd0f929..54f8735f30e0c9d8225e8062d2d8b98836a9eb91 100644
+--- a/assets/resources/window.blp
++++ b/assets/resources/window.blp
+@@ -147,6 +147,14 @@
+                   Adw.SidebarItem {
+                     title: _("Grants");
+                     icon-name: "alarm-symbolic";
++                    suffix: Label grants_count_label {
++                      label: "0";
++                      visible: false;
++                      valign: center;
++                      styles [
++                        "phial-badge-dim",
++                      ]
++                    };
+                   }
+                 }
+               };
+@@ -246,14 +254,62 @@               Adw.NavigationPage {
+                 title: _("Grants");
+                 tag: "grants";
+ 
+-                child: Adw.ToolbarView {
++                child: Adw.ToolbarView grants_toolbarview {
+                   [top]
+-                  Adw.HeaderBar {}
++                  Adw.HeaderBar {
++                    [start]
++                    Button grants_back_button {
++                      visible: false;
++                      icon-name: "go-previous-symbolic";
++                      tooltip-text: _("Back");
++                      action-name: "win.grantsBack";
++                    }
+ 
+-                  content: Adw.StatusPage {
+-                    icon-name: "alarm-symbolic";
+-                    title: _("Grants");
+-                    description: _("Access that a machine has to a token or key");
++                    [start]
++                    ToggleButton grants_search_button {
++                      active: bind grants_search_bar.search-mode-enabled bidirectional;
++                      icon-name: "system-search-symbolic";
++                      tooltip-text: _("Search Grants");
++                    }
++
++                    title-widget: Adw.WindowTitle {
++                      title: _("Grants");
++                    };
++                  }
++
++                  [top]
++                  SearchBar grants_search_bar {
++                    key-capture-widget: template;
++
++                    SearchEntry grants_search_entry {
++                      placeholder-text: _("Search grants");
++                      max-width-chars: 28;
++                      search-delay: 100;
++                    }
++                  }
++
++                  content: Stack grants_stack {
++                    StackPage {
++                      name: "empty";
++                      child: Adw.StatusPage grants_empty_status_page {
++                        title: _("No Grants");
++                        description: _("Grants will appear here when you create them");
++                        icon-name: "alarm-symbolic";
++                      };
++                    }
++
++                    StackPage {
++                      name: "grants";
++                      child: Adw.PreferencesPage {
++                        Adw.PreferencesGroup grants_active_group {
++                          title: _("Active");
++                        }
++
++                        Adw.PreferencesGroup grants_restorable_group {
++                          title: _("Restorable");
++                        }
++                      };
++                    }
+                   };
+                 };
+               }
+diff --git a/internal/components/constants.go b/internal/components/constants.go
+index 517a053758cd9d3684f2b671f0b59804a99bbf59..c61db95869170e523c125f8246e61637ef8505d7 100644
+--- a/internal/components/constants.go
++++ b/internal/components/constants.go
+@@ -2,4 +2,6 @@ package components
+ 
+ const (
+ 	dataKeyGoInstance = "go_instance"
++
++	mouseBackButton = 8
+ )
+diff --git a/internal/components/grants.go b/internal/components/grants.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..e453b09db2f7b902d314645bd0980b153e619955
+--- /dev/null
++++ b/internal/components/grants.go
+@@ -0,0 +1,560 @@
++package components
++
++import (
++	"fmt"
++	"runtime"
++	"strings"
++	"time"
++	"unsafe"
++
++	"codeberg.org/pojntfx/phial/pkg/state"
++	"codeberg.org/puregotk/puregotk/v4/adw"
++	"codeberg.org/puregotk/puregotk/v4/gio"
++	"codeberg.org/puregotk/puregotk/v4/glib"
++	"codeberg.org/puregotk/puregotk/v4/gobject"
++	"codeberg.org/puregotk/puregotk/v4/gtk"
++	. "github.com/pojntfx/go-gettext/pkg/i18n"
++)
++
++type grantRowItem struct {
++	gobject.Object
++
++	grant state.GrantSnapshot
++}
++
++var (
++	gTypeGrantRowItem gobject.Type
++	destroyGrantModel glib.DestroyNotify = func(uintptr) {}
++)
++
++func newGrantRowItem(grant state.GrantSnapshot) grantRowItem {
++	obj := gobject.NewObjectWithProperties(gTypeGrantRowItem, 0, nil, nil)
++
++	var v grantRowItem
++	obj.Cast(&v)
++
++	item := (*grantRowItem)(unsafe.Pointer(obj.GetData(dataKeyGoInstance)))
++	item.grant = grant
++
++	return v
++}
++
++func appendGrantRowItem(model *gio.ListStore, item grantRowItem) {
++	model.Append(&item.Object)
++	item.Unref()
++}
++
++func (w *MainWindow) populateGrants() {
++	for _, callback := range w.grantRowCallbacks {
++		if err := glib.UnrefCallback(callback); err != nil {
++			w.log.Error("Could not unref callback", "err", err)
++		}
++	}
++	for _, name := range w.grantRowActionNames {
++		w.RemoveAction(name)
++	}
++	w.grantRowActionNames = w.grantRowActionNames[:0]
++	w.grantRowCallbacks = w.grantRowCallbacks[:0]
++
++	query := strings.ToLower(strings.TrimSpace(w.grantsSearchEntry.GetText()))
++	var active, restorable []state.GrantSnapshot
++	for _, grant := range w.store.Grants() {
++		switch grant.Status {
++		case state.GrantStatusActive:
++			if grantSearchMatches(query, grant.Target, grant.Status) {
++				active = append(active, grant)
++			}
++		case state.GrantStatusRevoked:
++			if grant.Persistent && grantSearchMatches(query, grant.Target, grant.Status) {
++				restorable = append(restorable, grant)
++			}
++		}
++	}
++
++	w.grantsActiveGroup.SetVisible(len(active) > 0)
++	w.grantsRestorableGroup.SetVisible(len(restorable) > 0)
++	w.grantsCountLabel.SetText(fmt.Sprintf("%d", len(active)))
++	w.grantsCountLabel.SetVisible(len(active) > 0)
++
++	activeModel := gio.NewListStore(gTypeGrantRowItem)
++	for _, grant := range active {
++		appendGrantRowItem(activeModel, newGrantRowItem(grant))
++	}
++	restorableModel := gio.NewListStore(gTypeGrantRowItem)
++	for _, grant := range restorable {
++		appendGrantRowItem(restorableModel, newGrantRowItem(grant))
++	}
++
++	createRow := gtk.ListBoxCreateWidgetFunc(w.createGrantRow)
++	w.grantRowCallbacks = append(w.grantRowCallbacks, &createRow)
++
++	w.grantsActiveGroup.BindModel(activeModel, &createRow, 0, &destroyGrantModel)
++	activeModel.Unref()
++	w.grantsRestorableGroup.BindModel(restorableModel, &createRow, 0, &destroyGrantModel)
++	restorableModel.Unref()
++
++	noGrants := len(active)+len(restorable) == 0
++	w.grantsEmptyStatusPage.SetVisible(noGrants)
++	if noGrants {
++		w.grantsStack.SetVisibleChild(&w.grantsEmptyStatusPage.Widget)
++	} else {
++		w.grantsStack.SetVisibleChildName("grants")
++	}
++	if query != "" {
++		w.grantsEmptyStatusPage.SetTitle(L("No Matching Grants"))
++		w.grantsEmptyStatusPage.SetDescription(L("Try a different search"))
++	} else {
++		w.grantsEmptyStatusPage.SetTitle(L("No Grants"))
++		w.grantsEmptyStatusPage.SetDescription(L("Grants will appear here when you create them"))
++	}
++	w.grantsActiveGroup.SetVisible(!noGrants && len(active) > 0)
++	w.grantsRestorableGroup.SetVisible(!noGrants && len(restorable) > 0)
++
++	w.refreshGrantsBackButton()
++}
++
++func (w *MainWindow) refreshGrantsBackButton() {
++	w.grantsBackButton.SetVisible(w.currentPage == contentPageGrants && w.grantsBackPage != "" && strings.TrimSpace(w.grantsSearchEntry.GetText()) != "")
++}
++
++func grantSearchMatches(query string, target state.GrantTarget, status any) bool {
++	if query == "" {
++		return true
++	}
++
++	haystack := strings.ToLower(string(target.Kind) + " " + target.Name + " " + target.Machine + " " + fmt.Sprint(status))
++
++	return strings.Contains(haystack, query)
++}
++
++func (w *MainWindow) createGrantRow(itemPtr uintptr, _ uintptr) uintptr {
++	obj := gobject.ObjectNewFromInternalPtr(itemPtr)
++	item := (*grantRowItem)(unsafe.Pointer(obj.GetData(dataKeyGoInstance)))
++	grant := item.grant
++
++	row := adw.NewActionRow()
++	row.SetUseMarkup(false)
++	row.SetIconName(grantKindIcon(grant.Target.Kind))
++	row.SetTitle(grantTargetTitle(grant.ID, grant.Target))
++	row.SetSubtitle(grantStatusText(grant.Status) + ", " + grantTargetSubtitle(grant.Target, grantTerms(grant)))
++	row.SetTitleLines(1)
++	row.SetSubtitleLines(1)
++
++	w.addGrantRowActions(row, L("Grant Menu"), false, []grantRowMenuAction{
++		{
++			label:     L("Restore Grant"),
++			sensitive: grant.Status == state.GrantStatusRevoked && grant.Persistent,
++			activate: func() {
++				if err := w.store.RestoreGrant(w.ctx, grant.ID); err != nil {
++					w.reportGrantError(L("Could not restore the grant"), err)
++
++					return
++				}
++
++				w.toast(L("Grant restored"))
++			},
++		},
++		{
++			label:     L("Extend Expiry..."),
++			sensitive: grant.Status == state.GrantStatusActive && !grant.ExpiresAt.IsZero(),
++			activate: func() {
++				w.extendGrant(grant)
++			},
++		},
++		{
++			label:     L("Add Uses..."),
++			sensitive: grant.Status == state.GrantStatusActive && grant.MaxUses > 0,
++			activate: func() {
++				w.addGrantUses(grant)
++			},
++		},
++		{
++			label:       L("Delete Grant..."),
++			sensitive:   grant.Status == state.GrantStatusRevoked && grant.Persistent,
++			destructive: true,
++			activate: func() {
++				w.confirmDeleteGrant(grant)
++			},
++		},
++	})
++	if grant.Status == state.GrantStatusActive {
++		row.AddSuffix(&w.newGrantRowAction(
++			"list-remove-symbolic",
++			L("Revoke Grant..."),
++			true,
++			true,
++			func() {
++				w.confirmRevokeGrant(grant)
++			},
++		).Widget)
++	}
++
++	return row.GoPointer()
++}
++
++func (w *MainWindow) newGrantRowAction(icon string, tooltip string, sensitive bool, destructive bool, action func()) *gtk.Button {
++	button := newRowIconButton(icon, tooltip)
++	button.SetSensitive(sensitive)
++	if destructive {
++		button.AddCssClass("destructive-action")
++	}
++
++	onClicked := func(gtk.Button) {
++		action()
++	}
++	w.grantRowCallbacks = append(w.grantRowCallbacks, &onClicked)
++	button.ConnectClicked(&onClicked)
++
++	return button
++}
++
++type grantRowMenuAction struct {
++	label       string
++	sensitive   bool
++	destructive bool
++	activate    func()
++}
++
++func (w *MainWindow) addGrantRowActions(row *adw.ActionRow, tooltip string, forceMenu bool, actions []grantRowMenuAction) {
++	visible := []grantRowMenuAction{}
++	for _, action := range actions {
++		if action.sensitive {
++			visible = append(visible, action)
++		}
++	}
++
++	if forceMenu || len(visible) > 2 {
++		row.AddSuffix(&w.newGrantRowMenu(tooltip, visible).Widget)
++
++		return
++	}
++
++	for _, action := range visible {
++		icon := "view-more-symbolic"
++		switch action.label {
++		case L("Restore Grant"):
++			icon = "edit-undo-symbolic"
++		case L("Delete Grant..."):
++			icon = "user-trash-symbolic"
++		case L("Deny Request..."):
++			icon = "process-stop-symbolic"
++		case L("Extend Expiry..."):
++			icon = "alarm-symbolic"
++		case L("Add Uses..."):
++			icon = "list-add-symbolic"
++		}
++		row.AddSuffix(&w.newGrantRowAction(icon, action.label, true, action.destructive, action.activate).Widget)
++	}
++}
++
++func (w *MainWindow) newGrantRowMenu(tooltip string, actions []grantRowMenuAction) *gtk.MenuButton {
++	menu := gio.NewMenu()
++
++	for _, action := range actions {
++		if !action.sensitive {
++			continue
++		}
++
++		actionName := fmt.Sprintf("grantRowAction%d", len(w.grantRowActionNames))
++		w.grantRowActionNames = append(w.grantRowActionNames, actionName)
++
++		simpleAction := gio.NewSimpleAction(actionName, nil)
++		simpleAction.SetEnabled(action.sensitive)
++
++		onActivate := func(gio.SimpleAction, uintptr) {
++			action.activate()
++		}
++		w.grantRowCallbacks = append(w.grantRowCallbacks, &onActivate)
++		simpleAction.ConnectActivate(&onActivate)
++		w.AddAction(simpleAction)
++
++		item := gio.NewMenuItem(action.label, "win."+actionName)
++		menu.AppendItem(item)
++		item.Unref()
++	}
++
++	button := gtk.NewMenuButton()
++	icon := "view-more-symbolic"
++	if tooltip == L("Grant Menu") {
++		icon = "alarm-symbolic"
++	}
++	button.SetIconName(icon)
++	button.SetTooltipText(tooltip)
++	button.SetValign(gtk.AlignCenterValue)
++	button.SetHasFrame(false)
++	button.SetMenuModel(&menu.MenuModel)
++	menu.Unref()
++
++	return button
++}
++
++func (w *MainWindow) confirmRevokeGrant(grant state.GrantSnapshot) {
++	body := fmt.Sprintf(L("This revokes access to %v for %v."), grant.Target.Name, grant.Target.Machine)
++	if grant.Persistent {
++		body += L(" The grant can be restored later.")
++	} else {
++		body += L(" The grant moves to History and cannot be restored.")
++	}
++
++	dialog := adw.NewAlertDialog(L("Revoke Grant?"), body)
++	dialog.AddResponse("cancel", L("_Cancel"))
++	dialog.AddResponse("revoke", L("_Revoke"))
++	dialog.SetResponseAppearance("revoke", adw.ResponseDestructiveValue)
++	dialog.SetCloseResponse("cancel")
++
++	var onResponse func(adw.AlertDialog, string)
++	onResponse = func(_ adw.AlertDialog, response string) {
++		if response != "revoke" {
++			return
++		}
++
++		if err := w.store.RevokeGrant(w.ctx, grant.ID); err != nil {
++			w.reportGrantError(L("Could not revoke the grant"), err)
++
++			return
++		}
++
++		w.toast(L("Grant revoked"))
++	}
++	w.grantCallbacks = append(w.grantCallbacks, &onResponse)
++	dialog.ConnectResponse(&onResponse)
++	dialog.Present(&w.ApplicationWindow.Widget)
++}
++
++func (w *MainWindow) confirmDeleteGrant(grant state.GrantSnapshot) {
++	dialog := adw.NewAlertDialog(
++		L("Delete Grant?"),
++		fmt.Sprintf(L("This deletes the grant for %v."), grant.Target.Name),
++	)
++	dialog.AddResponse("cancel", L("_Cancel"))
++	dialog.AddResponse("delete", L("_Delete"))
++	dialog.SetResponseAppearance("delete", adw.ResponseDestructiveValue)
++	dialog.SetCloseResponse("cancel")
++
++	var onResponse func(adw.AlertDialog, string)
++	onResponse = func(_ adw.AlertDialog, response string) {
++		if response != "delete" {
++			return
++		}
++
++		if err := w.store.DeleteGrant(w.ctx, grant.ID); err != nil {
++			w.reportGrantError(L("Could not delete the grant"), err)
++
++			return
++		}
++
++		w.toast(L("Grant deleted"))
++	}
++	w.grantCallbacks = append(w.grantCallbacks, &onResponse)
++	dialog.ConnectResponse(&onResponse)
++	dialog.Present(&w.ApplicationWindow.Widget)
++}
++
++func (w *MainWindow) extendGrant(grant state.GrantSnapshot) {
++	options := []grantExpiryOption{}
++	labels := []string{}
++	for _, option := range grantExpiryOptions() {
++		if option.duration == 0 {
++			continue
++		}
++
++		options = append(options, option)
++		labels = append(labels, option.label)
++	}
++
++	row := adw.NewComboRow()
++	row.SetTitle(L("Extension"))
++	row.SetModel(gtk.NewStringList(labels))
++	row.SetSelected(1)
++
++	_ = w.newGrantActionDialog(L("Extend Expiry"), grant.Target.Name, L("_Extend"), &row.Widget, func(dialog *adw.Dialog) {
++		selected := int(row.GetSelected())
++		if selected < 0 || selected >= len(options) {
++			return
++		}
++
++		if err := w.store.ExtendGrant(w.ctx, grant.ID, grant.ExpiresAt.Add(options[selected].duration)); err != nil {
++			w.reportGrantError(L("Could not extend the expiry"), err)
++
++			return
++		}
++
++		w.toast(L("Expiry extended"))
++		dialog.Close()
++	})
++}
++
++func (w *MainWindow) addGrantUses(grant state.GrantSnapshot) {
++	row := adw.NewSpinRowWithRange(1, 100, 1)
++	row.SetTitle(L("Additional Uses"))
++	row.SetValue(1)
++
++	_ = w.newGrantActionDialog(L("Add Uses"), grant.Target.Name, L("_Add Uses"), &row.Widget, func(dialog *adw.Dialog) {
++		if err := w.store.AddGrantUses(w.ctx, grant.ID, int(row.GetValue())); err != nil {
++			w.reportGrantError(L("Could not add uses"), err)
++
++			return
++		}
++
++		w.toast(L("Uses added"))
++		dialog.Close()
++	})
++}
++
++func (w *MainWindow) newGrantActionDialog(title string, subtitle string, verb string, row *gtk.Widget, onConfirm func(dialog *adw.Dialog)) *adw.Dialog {
++	dialog := adw.NewDialog()
++	dialog.SetTitle(title)
++
++	toolbar := adw.NewToolbarView()
++	header := adw.NewHeaderBar()
++	header.SetShowStartTitleButtons(false)
++	header.SetShowEndTitleButtons(false)
++	header.SetTitleWidget(&adw.NewWindowTitle(title, subtitle).Widget)
++
++	cancel := gtk.NewButtonWithLabel(L("_Cancel"))
++	cancel.SetUseUnderline(true)
++	onCancel := func(gtk.Button) {
++		dialog.Close()
++	}
++	w.grantCallbacks = append(w.grantCallbacks, &onCancel)
++	cancel.ConnectClicked(&onCancel)
++	header.PackStart(&cancel.Widget)
++
++	confirm := gtk.NewButtonWithLabel(verb)
++	confirm.SetUseUnderline(true)
++	confirm.AddCssClass("suggested-action")
++	onClicked := func(gtk.Button) {
++		onConfirm(dialog)
++	}
++	w.grantCallbacks = append(w.grantCallbacks, &onClicked)
++	confirm.ConnectClicked(&onClicked)
++	header.PackEnd(&confirm.Widget)
++
++	toolbar.AddTopBar(&header.Widget)
++
++	page := adw.NewPreferencesPage()
++	group := adw.NewPreferencesGroup()
++	group.Add(row)
++	page.Add(group)
++	toolbar.SetContent(&page.Widget)
++	dialog.SetChild(&toolbar.Widget)
++	dialog.Present(&w.ApplicationWindow.Widget)
++
++	return dialog
++}
++
++func (w *MainWindow) reportGrantError(message string, err error) {
++	w.log.Error(message, "err", err)
++	w.toast(message)
++}
++
++func grantKindIcon(kind state.GrantKind) string {
++	switch kind {
++	case state.GrantKindSSHKey:
++		return "channel-secure-symbolic"
++	case state.GrantKindPGPKey:
++		return "security-high-symbolic"
++	default:
++		return "dialog-password-symbolic"
++	}
++}
++
++func grantTargetTitle(id string, target state.GrantTarget) string {
++	if target.Name != "" {
++		return target.Name
++	}
++
++	return id
++}
++
++func grantTargetSubtitle(target state.GrantTarget, terms string) string {
++	if target.Machine == "" {
++		return terms
++	}
++
++	return target.Machine + ", " + terms
++}
++
++func grantTerms(grant state.GrantSnapshot) string {
++	parts := []string{}
++	if grant.MaxUses == 0 {
++		parts = append(parts, L("unlimited uses"))
++	} else {
++		parts = append(parts, fmt.Sprintf(L("%d of %d uses remaining"), grant.RemainingUses, grant.MaxUses))
++	}
++
++	parts = append(parts, expiryTerms(grant.ExpiresAt)...)
++	if grant.Persistent {
++		parts = append(parts, L("restores on restart"))
++	}
++
++	return strings.Join(parts, ", ")
++}
++
++func expiryTerms(expiresAt time.Time) []string {
++	if expiresAt.IsZero() {
++		return []string{L("No expiry")}
++	}
++
++	return []string{fmt.Sprintf(L("expires %v"), formatGrantTime(expiresAt))}
++}
++
++func formatGrantTime(value time.Time) string {
++	return value.Local().Format("2 Jan 2006, 15:04")
++}
++
++func grantStatusText(status state.GrantStatus) string {
++	switch status {
++	case state.GrantStatusActive:
++		return L("Active")
++	case state.GrantStatusRevoked:
++		return L("Revoked")
++	case state.GrantStatusEnded:
++		return L("Ended")
++	case state.GrantStatusDeleted:
++		return L("Deleted")
++	default:
++		return ""
++	}
++}
++
++func init() {
++	var classInit gobject.ClassInitFunc = func(tc *gobject.TypeClass, u uintptr) {
++		objClass := (*gobject.ObjectClass)(unsafe.Pointer(tc))
++
++		objClass.OverrideConstructed(func(o *gobject.Object) {
++			parentObjClass := (*gobject.ObjectClass)(unsafe.Pointer(tc.PeekParent()))
++			parentObjClass.GetConstructed()(o)
++
++			var parent gobject.Object
++			o.Cast(&parent)
++
++			item := &grantRowItem{
++				Object: parent,
++			}
++
++			var pinner runtime.Pinner
++			pinner.Pin(item)
++
++			var cleanupCallback glib.DestroyNotify = func(data uintptr) {
++				pinner.Unpin()
++			}
++			o.SetDataFull(dataKeyGoInstance, uintptr(unsafe.Pointer(item)), &cleanupCallback)
++		})
++	}
++
++	var instanceInit gobject.InstanceInitFunc = func(ti *gobject.TypeInstance, tc *gobject.TypeClass) {}
++
++	var parentQuery gobject.TypeQuery
++	gobject.NewTypeQuery(gobject.TypeObjectVal, &parentQuery)
++
++	gTypeGrantRowItem = gobject.TypeRegisterStaticSimple(
++		parentQuery.Type,
++		"PhialGrantRowItem",
++		parentQuery.ClassSize,
++		&classInit,
++		parentQuery.InstanceSize,
++		&instanceInit,
++		0,
++	)
++}
+diff --git a/internal/components/machine_page.go b/internal/components/machine_page.go
+index ca1d40c5fb981cb7f992303752e8eeda8364a67e..93084e50b514b83d326ca2b3c1dd3ada8430188e 100644
+--- a/internal/components/machine_page.go
++++ b/internal/components/machine_page.go
+@@ -102,6 +102,8 @@ 	OnAddUSBHub         func(name string)
+ 	OnRemoveShare       func(name string, mount string)
+ 	OnRemoveUSBDevice   func(name string, id string)
+ 	OnRemoveUSBHub      func(name string, address string)
++	OnViewGrants        func(name string)
++	GrantCount          func(name string) int
+ }
+ 
+ type MachinePage struct {
+@@ -141,6 +143,7 @@ 	remoteDesktopRow     *adw.ActionRow
+ 	serialConsoleRow     *adw.ActionRow
+ 	sshRow               *adw.ActionRow
+ 
++	viewGrantsRow      *adw.ActionRow
+ 	sharedFoldersGroup *adw.PreferencesGroup
+ 	usbDevicesGroup    *adw.PreferencesGroup
+ 	usbHubsGroup       *adw.PreferencesGroup
+@@ -233,6 +236,14 @@ 	}
+ 	page.callbacks = append(page.callbacks, &onSSH)
+ 	page.sshRow.ConnectActivated(&onSSH)
+ 
++	onViewGrants := func(adw.ActionRow) {
++		if page.actions.OnViewGrants != nil {
++			page.actions.OnViewGrants(page.machineName)
++		}
++	}
++	page.callbacks = append(page.callbacks, &onViewGrants)
++	page.viewGrantsRow.ConnectActivated(&onViewGrants)
++
+ 	page.buildInstallSteps()
+ 	page.Refresh(info)
+ 
+@@ -254,6 +265,15 @@ 	p.NavigationPage.SetTitle(info.Name)
+ 	p.NavigationPage.SetTag(machinePageTag(info.Name))
+ 
+ 	p.overviewStateRow.SetSubtitle(status)
++
++	if p.actions.GrantCount != nil {
++		count := p.actions.GrantCount(p.machineName)
++		if count == 1 {
++			p.viewGrantsRow.SetTitle(L("1 Active Grant"))
++		} else {
++			p.viewGrantsRow.SetTitle(fmt.Sprintf(L("%d Active Grants"), count))
++		}
++	}
+ 
+ 	p.refreshUsage(info)
+ 	p.refreshAccess(info)
+@@ -908,6 +928,7 @@ 		typeClass.BindTemplateChildFull("guest_applications_row", false, 0)
+ 		typeClass.BindTemplateChildFull("remote_desktop_row", false, 0)
+ 		typeClass.BindTemplateChildFull("serial_console_row", false, 0)
+ 		typeClass.BindTemplateChildFull("ssh_row", false, 0)
++		typeClass.BindTemplateChildFull("view_grants_row", false, 0)
+ 		typeClass.BindTemplateChildFull("shared_folders_group", false, 0)
+ 		typeClass.BindTemplateChildFull("usb_devices_group", false, 0)
+ 		typeClass.BindTemplateChildFull("usb_hubs_group", false, 0)
+@@ -947,6 +968,7 @@ 				guestApplicationsRow adw.ActionRow
+ 				remoteDesktopRow     adw.ActionRow
+ 				serialConsoleRow     adw.ActionRow
+ 				sshRow               adw.ActionRow
++				viewGrantsRow        adw.ActionRow
+ 				sharedFoldersGroup   adw.PreferencesGroup
+ 				usbDevicesGroup      adw.PreferencesGroup
+ 				usbHubsGroup         adw.PreferencesGroup
+@@ -1046,6 +1068,10 @@ 				"ssh_row",
+ 			).Cast(&sshRow)
+ 			parent.Widget.GetTemplateChild(
+ 				gTypeMachinePage,
++				"view_grants_row",
++			).Cast(&viewGrantsRow)
++			parent.Widget.GetTemplateChild(
++				gTypeMachinePage,
+ 				"shared_folders_group",
+ 			).Cast(&sharedFoldersGroup)
+ 			parent.Widget.GetTemplateChild(
+@@ -1084,6 +1110,7 @@ 				guestApplicationsRow: &guestApplicationsRow,
+ 				remoteDesktopRow:     &remoteDesktopRow,
+ 				serialConsoleRow:     &serialConsoleRow,
+ 				sshRow:               &sshRow,
++				viewGrantsRow:        &viewGrantsRow,
+ 
+ 				sharedFoldersGroup: &sharedFoldersGroup,
+ 				usbDevicesGroup:    &usbDevicesGroup,
+diff --git a/internal/components/main_window.go b/internal/components/main_window.go
+index c0082f5b58c6e419995f02681dc63c146247feab..b3ad9de72318380d84a8852c0678460b31812d1e 100644
+--- a/internal/components/main_window.go
++++ b/internal/components/main_window.go
+@@ -96,10 +96,27 @@ 	guestApplicationsDialog *GuestApplicationsDialog
+ 	shareFolderDialog       *ShareFolderDialog
+ 	usbDialog               *USBDialog
+ 
++	grantsBackButton   *gtk.Button
++	grantsBackPage     string
++	grantsSearchButton *gtk.ToggleButton
++	grantsSearchEntry  *gtk.SearchEntry
++	grantsCountLabel   gtk.Label
++
++	grantsActiveGroup     *adw.PreferencesGroup
++	grantsRestorableGroup *adw.PreferencesGroup
++	grantsEmptyStatusPage *adw.StatusPage
++	grantsStack           *gtk.Stack
++
++	searchGrantsAction *gio.SimpleAction
++	viewGrantsAction   *gio.SimpleAction
++
+ 	preferencesAction *gio.SimpleAction
+ 
+-	callbacks        []interface{}
+-	secretsCallbacks []interface{}
++	callbacks           []interface{}
++	secretsCallbacks    []interface{}
++	grantCallbacks      []interface{}
++	grantRowCallbacks   []interface{}
++	grantRowActionNames []string
+ }
+ 
+ func NewMainWindow(ctx context.Context, app *adw.Application, log *slog.Logger, settings *gio.Settings, store *state.Store, FirstPropertyNameVar string, varArgs ...interface{}) MainWindow {
+@@ -123,6 +140,11 @@ 			return
+ 		}
+ 
+ 		tag := window.sidebarTags[index]
++		if tag == contentPageGrants {
++			window.grantsBackPage = ""
++			window.grantsSearchEntry.SetText("")
++			window.grantsSearchButton.SetActive(false)
++		}
+ 
+ 		window.currentPage = tag
+ 		window.showPage(tag)
+@@ -188,6 +210,39 @@ 	machineLogsAction.ConnectActivate(&onMachineLogs)
+ 	machineLogsAction.SetEnabled(false)
+ 	window.machineLogsAction = machineLogsAction
+ 	window.AddAction(machineLogsAction)
++
++	viewGrantsAction := gio.NewSimpleAction("viewGrants", nil)
++	onViewGrants := func(gio.SimpleAction, uintptr) {
++		window.withCurrentMachine(func(info state.MachineInfo) {
++			window.openMachineGrants(info.Name)
++		})
++	}
++	window.callbacks = append(window.callbacks, &onViewGrants)
++	viewGrantsAction.ConnectActivate(&onViewGrants)
++	viewGrantsAction.SetEnabled(false)
++	window.viewGrantsAction = viewGrantsAction
++	window.AddAction(viewGrantsAction)
++
++	searchGrantsAction := gio.NewSimpleAction("searchGrants", nil)
++	onSearchGrants := func(gio.SimpleAction, uintptr) {
++		window.grantsSearchButton.SetActive(!window.grantsSearchButton.GetActive())
++		if window.grantsSearchButton.GetActive() {
++			window.grantsSearchEntry.GrabFocus()
++		}
++	}
++	window.callbacks = append(window.callbacks, &onSearchGrants)
++	searchGrantsAction.ConnectActivate(&onSearchGrants)
++	searchGrantsAction.SetEnabled(false)
++	window.searchGrantsAction = searchGrantsAction
++	window.AddAction(searchGrantsAction)
++
++	grantsBackAction := gio.NewSimpleAction("grantsBack", nil)
++	onGrantsBack := func(gio.SimpleAction, uintptr) {
++		window.navigateBack()
++	}
++	window.callbacks = append(window.callbacks, &onGrantsBack)
++	grantsBackAction.ConnectActivate(&onGrantsBack)
++	window.AddAction(grantsBackAction)
+ 
+ 	guestApplicationsAction := gio.NewSimpleAction("guestApplications", nil)
+ 	onGuestApplications := func(gio.SimpleAction, uintptr) {
+@@ -382,6 +437,30 @@ 	window.AddAction(closeWindowAction)
+ 
+ 	window.app.SetAccelsForAction("win.closeWindow", []string{`<Primary>w`})
+ 
++	mouseBackGesture := gtk.NewGestureClick()
++	mouseBackGesture.SetButton(mouseBackButton)
++	onMouseBack := func(gtk.GestureClick, int32, float64, float64) {
++		window.navigateBack()
++	}
++	window.callbacks = append(window.callbacks, &onMouseBack)
++	mouseBackGesture.ConnectPressed(&onMouseBack)
++	window.AddController(&mouseBackGesture.EventController)
++
++	escapeController := gtk.NewEventControllerKey()
++	escapeController.SetPropagationPhase(gtk.PhaseCaptureValue)
++	onEscape := func(_ gtk.EventControllerKey, keyval uint32, _ uint32, _ gdk.ModifierType) bool {
++		if int32(keyval) == gdk.KEY_Escape && window.currentPage == contentPageGrants && window.grantsBackPage != "" {
++			window.navigateBack()
++
++			return true
++		}
++
++		return false
++	}
++	window.callbacks = append(window.callbacks, &onEscape)
++	escapeController.ConnectKeyPressed(&onEscape)
++	window.AddController(&escapeController.EventController)
++
+ 	if texture := gdk.NewTextureFromResource(resources.ResourceIconPath); texture != nil {
+ 		window.welcomeStatusPage.SetPaintable(texture)
+ 	}
+@@ -402,6 +481,12 @@ 		return false
+ 	}
+ 	window.callbacks = append(window.callbacks, &onSecretsFooterActivateLink)
+ 	window.secretsFooterLabel.ConnectActivateLink(&onSecretsFooterActivateLink)
++
++	onGrantsSearchChanged := func(gtk.SearchEntry) {
++		window.populateGrants()
++	}
++	window.callbacks = append(window.callbacks, &onGrantsSearchChanged)
++	window.grantsSearchEntry.ConnectSearchChanged(&onGrantsSearchChanged)
+ 
+ 	window.refresh()
+ 
+@@ -558,8 +643,11 @@ 		w.preferencesAction.SetEnabled(w.store.Ready() || w.store.Page() == state.SetupPageFinish)
+ 	}
+ 
+ 	w.createMachineAction.SetEnabled(w.store.Ready())
++	w.searchGrantsAction.SetEnabled(w.currentPage == contentPageGrants)
+ 
+ 	w.populateSecrets()
++	w.populateGrants()
++	w.refreshGrantsBackButton()
+ 	if w.grantDialog.managing {
+ 		w.grantDialog.populateManageGrants()
+ 	}
+@@ -582,6 +670,12 @@ 	w.refreshMachineActions()
+ }
+ 
+ func (w *MainWindow) syncSidebar() {
++	if w.currentPage != contentPageGrants {
++		w.grantsBackPage = ""
++		w.grantsSearchEntry.SetText("")
++		w.grantsSearchButton.SetActive(false)
++	}
++
+ 	machines := w.store.Machines()
+ 
+ 	w.machinesSection.RemoveAll()
+@@ -701,6 +795,19 @@ 					},
+ 					OnRemoveUSBHub: func(name string, address string) {
+ 						w.confirmRemoveUSBHub(name, address)
+ 					},
++					OnViewGrants: func(name string) {
++						w.openMachineGrants(name)
++					},
++					GrantCount: func(name string) int {
++						count := 0
++						for _, grant := range w.store.Grants() {
++							if grant.Target.Machine == name && grant.Status == state.GrantStatusActive {
++								count++
++							}
++						}
++
++						return count
++					},
+ 				},
+ 			)
+ 			page = (*MachinePage)(unsafe.Pointer(machinePage.Widget.GetData(dataKeyGoInstance)))
+@@ -720,6 +827,56 @@
+ 	w.contentView.ReplaceWithTags([]string{tag}, 1)
+ }
+ 
++func (w *MainWindow) SelectPage(tag string) {
++	if name, ok := strings.CutPrefix(tag, contentPageMachinePrefix+"/"); ok {
++		if _, ok := w.machineInfo(name); !ok {
++			return
++		}
++	} else if tag != contentPageSecrets && tag != contentPageGrants && tag != contentPageNoMachines {
++		return
++	}
++
++	w.currentPage = tag
++	w.refresh()
++	if w.splitView.GetCollapsed() {
++		w.splitView.SetShowContent(true)
++	}
++}
++
++func (w *MainWindow) openGrants(filter string) {
++	w.grantsBackPage = w.currentPage
++	w.currentPage = contentPageGrants
++	w.refresh()
++	w.grantsSearchEntry.SetText(filter)
++	w.grantsSearchButton.SetActive(true)
++	w.grantsSearchEntry.GrabFocus()
++	if w.splitView.GetCollapsed() {
++		w.splitView.SetShowContent(true)
++	}
++}
++
++func (w *MainWindow) openSecretGrants(kind state.GrantKind, name string) {
++	w.openGrants(name)
++}
++
++func (w *MainWindow) openMachineGrants(name string) {
++	w.openGrants(name)
++}
++
++func (w *MainWindow) navigateBack() {
++	if w.currentPage == contentPageGrants && w.grantsBackPage != "" {
++		backPage := w.grantsBackPage
++		w.grantsSearchEntry.SetText("")
++		w.grantsSearchButton.SetActive(false)
++		w.grantsBackPage = ""
++		w.SelectPage(backPage)
++
++		return
++	}
++
++	w.contentView.Pop()
++}
++
+ func (w *MainWindow) withCurrentMachine(callback func(state.MachineInfo)) {
+ 	info, ok := w.currentMachine()
+ 	if !ok {
+@@ -898,6 +1055,14 @@ 		typeClass.BindTemplateChildFull("secrets_ssh_keys_group", false, 0)
+ 		typeClass.BindTemplateChildFull("secrets_pgp_keys_group", false, 0)
+ 		typeClass.BindTemplateChildFull("secrets_footer_label", false, 0)
+ 		typeClass.BindTemplateChildFull("secrets_count_label", false, 0)
++		typeClass.BindTemplateChildFull("grants_back_button", false, 0)
++		typeClass.BindTemplateChildFull("grants_search_button", false, 0)
++		typeClass.BindTemplateChildFull("grants_search_entry", false, 0)
++		typeClass.BindTemplateChildFull("grants_count_label", false, 0)
++		typeClass.BindTemplateChildFull("grants_active_group", false, 0)
++		typeClass.BindTemplateChildFull("grants_restorable_group", false, 0)
++		typeClass.BindTemplateChildFull("grants_empty_status_page", false, 0)
++		typeClass.BindTemplateChildFull("grants_stack", false, 0)
+ 
+ 		objClass := (*gobject.ObjectClass)(unsafe.Pointer(tc))
+ 
+@@ -911,18 +1076,26 @@
+ 			parent.InitTemplate()
+ 
+ 			var (
+-				contentStack        gtk.Stack
+-				toastOverlay        adw.ToastOverlay
+-				welcomeStatusPage   adw.StatusPage
+-				splitView           adw.NavigationSplitView
+-				sidebar             adw.Sidebar
+-				machinesSection     adw.SidebarSection
+-				contentView         adw.NavigationView
+-				secretsTokensGroup  adw.PreferencesGroup
+-				secretsSSHKeysGroup adw.PreferencesGroup
+-				secretsPGPKeysGroup adw.PreferencesGroup
+-				secretsFooterLabel  gtk.Label
+-				secretsCountLabel   gtk.Label
++				contentStack          gtk.Stack
++				toastOverlay          adw.ToastOverlay
++				welcomeStatusPage     adw.StatusPage
++				splitView             adw.NavigationSplitView
++				sidebar               adw.Sidebar
++				machinesSection       adw.SidebarSection
++				contentView           adw.NavigationView
++				secretsTokensGroup    adw.PreferencesGroup
++				secretsSSHKeysGroup   adw.PreferencesGroup
++				secretsPGPKeysGroup   adw.PreferencesGroup
++				secretsFooterLabel    gtk.Label
++				secretsCountLabel     gtk.Label
++				grantsBackButton      gtk.Button
++				grantsSearchButton    gtk.ToggleButton
++				grantsSearchEntry     gtk.SearchEntry
++				grantsCountLabel      gtk.Label
++				grantsActiveGroup     adw.PreferencesGroup
++				grantsRestorableGroup adw.PreferencesGroup
++				grantsEmptyStatusPage adw.StatusPage
++				grantsStack           gtk.Stack
+ 			)
+ 
+ 			parent.Widget.GetTemplateChild(
+@@ -973,6 +1146,38 @@ 			parent.Widget.GetTemplateChild(
+ 				gTypeMainWindow,
+ 				"secrets_count_label",
+ 			).Cast(&secretsCountLabel)
++			parent.Widget.GetTemplateChild(
++				gTypeMainWindow,
++				"grants_back_button",
++			).Cast(&grantsBackButton)
++			parent.Widget.GetTemplateChild(
++				gTypeMainWindow,
++				"grants_search_button",
++			).Cast(&grantsSearchButton)
++			parent.Widget.GetTemplateChild(
++				gTypeMainWindow,
++				"grants_search_entry",
++			).Cast(&grantsSearchEntry)
++			parent.Widget.GetTemplateChild(
++				gTypeMainWindow,
++				"grants_count_label",
++			).Cast(&grantsCountLabel)
++			parent.Widget.GetTemplateChild(
++				gTypeMainWindow,
++				"grants_active_group",
++			).Cast(&grantsActiveGroup)
++			parent.Widget.GetTemplateChild(
++				gTypeMainWindow,
++				"grants_restorable_group",
++			).Cast(&grantsRestorableGroup)
++			parent.Widget.GetTemplateChild(
++				gTypeMainWindow,
++				"grants_empty_status_page",
++			).Cast(&grantsEmptyStatusPage)
++			parent.Widget.GetTemplateChild(
++				gTypeMainWindow,
++				"grants_stack",
++			).Cast(&grantsStack)
+ 
+ 			w := &MainWindow{
+ 				ApplicationWindow: parent,
+@@ -996,8 +1201,19 @@ 				secretsPGPKeysGroup: secretsPGPKeysGroup,
+ 				secretsFooterLabel:  secretsFooterLabel,
+ 				secretsCountLabel:   secretsCountLabel,
+ 
+-				callbacks:        []interface{}{},
+-				secretsCallbacks: []interface{}{},
++				grantsSearchButton:    &grantsSearchButton,
++				grantsSearchEntry:     &grantsSearchEntry,
++				grantsCountLabel:      grantsCountLabel,
++				grantsBackButton:      &grantsBackButton,
++				grantsActiveGroup:     &grantsActiveGroup,
++				grantsRestorableGroup: &grantsRestorableGroup,
++				grantsEmptyStatusPage: &grantsEmptyStatusPage,
++				grantsStack:           &grantsStack,
++
++				callbacks:         []interface{}{},
++				secretsCallbacks:  []interface{}{},
++				grantCallbacks:    []interface{}{},
++				grantRowCallbacks: []interface{}{},
+ 			}
+ 
+ 			var pinner runtime.Pinner
+@@ -1011,6 +1227,18 @@ 					}
+ 				}
+ 
+ 				for _, callback := range w.secretsCallbacks {
++					if err := glib.UnrefCallback(callback); err != nil {
++						w.log.Error("Could not unref callback", "err", err)
++					}
++				}
++
++				for _, callback := range w.grantCallbacks {
++					if err := glib.UnrefCallback(callback); err != nil {
++						w.log.Error("Could not unref callback", "err", err)
++					}
++				}
++
++				for _, callback := range w.grantRowCallbacks {
+ 					if err := glib.UnrefCallback(callback); err != nil {
+ 						w.log.Error("Could not unref callback", "err", err)
+ 					}
+diff --git a/internal/components/secrets.go b/internal/components/secrets.go
+index 97e10ee945090973f7b62ea82cca431763f7c9ba..b9460ba7e7f7f42319134a6f70157ac6db2e4d32 100644
+--- a/internal/components/secrets.go
++++ b/internal/components/secrets.go
+@@ -236,7 +236,7 @@ 	return false
+ }
+ 
+ func (w *MainWindow) confirmRevoke(kind state.GrantKind, name string) {
+-	w.grantDialog.OpenManage(kind, name, &w.ApplicationWindow.Widget)
++	w.openSecretGrants(kind, name)
+ }
+ 
+ func newRowIconButton(icon string, tooltip string) *gtk.Button {
+
