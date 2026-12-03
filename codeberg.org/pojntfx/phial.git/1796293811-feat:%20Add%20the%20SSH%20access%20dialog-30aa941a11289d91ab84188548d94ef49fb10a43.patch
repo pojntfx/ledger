@@ -1,0 +1,585 @@
+From 30aa941a11289d91ab84188548d94ef49fb10a43 Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Thu, 03 Dec 2026 11:30:11 +0100
+Subject: [PATCH] feat: Add the SSH access dialog
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/assets/resources/index.go b/assets/resources/index.go
+index 8e0b5ef643c51056cb09dd689247a76eaaf755af..b0a9ce82989a177b3298bed2e49a97354b7f53d4 100644
+--- a/assets/resources/index.go
++++ b/assets/resources/index.go
+@@ -47,6 +47,7 @@ 	ResourceAddTokenDialogUIPath        = path.Join(AppPath, "add-token-dialog.ui")
+ 	ResourceGrantDialogUIPath           = path.Join(AppPath, "grant-dialog.ui")
+ 	ResourceRemoteDesktopDialogUIPath   = path.Join(AppPath, "remote-desktop-dialog.ui")
+ 	ResourceSerialConsoleDialogUIPath   = path.Join(AppPath, "serial-console-dialog.ui")
++	ResourceSSHDialogUIPath             = path.Join(AppPath, "ssh-dialog.ui")
+ 	ResourceShortcutsDialogUIPath       = path.Join(AppPath, "shortcuts-dialog.ui")
+ 	ResourceMetainfoPath                = path.Join(AppPath, "metainfo.xml")
+ 	ResourceIconPath                    = path.Join(AppPath, "icon.svg")
+diff --git a/assets/resources/index.gresource.xml b/assets/resources/index.gresource.xml
+index 902bd089f59641e198a3bb9f38097388f9f86c15..087eea70c5e879f704bd201a6c4a18b079116267 100644
+--- a/assets/resources/index.gresource.xml
++++ b/assets/resources/index.gresource.xml
+@@ -12,6 +12,7 @@         <file>add-token-dialog.ui</file>
+         <file>grant-dialog.ui</file>
+         <file>remote-desktop-dialog.ui</file>
+         <file>serial-console-dialog.ui</file>
++        <file>ssh-dialog.ui</file>
+         <file>shortcuts-dialog.ui</file>
+         <file>style.css</file>
+         <file>metainfo.xml</file>
+diff --git a/assets/resources/machine-page.blp b/assets/resources/machine-page.blp
+index dbf14dc14b41e58830e6a9fac78a0fd642aa5dc3..80bb873795baf40ca0494470044ca3e4e3abcb5d 100644
+--- a/assets/resources/machine-page.blp
++++ b/assets/resources/machine-page.blp
+@@ -306,9 +306,10 @@                 icon-name: "go-next-symbolic";
+               }
+             }
+ 
+-            Adw.ActionRow {
++            Adw.ActionRow ssh_row {
+               title: _("SSH");
+               sensitive: false;
++              activatable: true;
+ 
+               [suffix]
+               Image {
+diff --git a/assets/resources/ssh-dialog.blp b/assets/resources/ssh-dialog.blp
+new file mode 100644
+index 0000000000000000000000000000000000000000..c74767d1aa6d3a0798862a69eedf24f0859925f5
+--- /dev/null
++++ b/assets/resources/ssh-dialog.blp
+@@ -0,0 +1,110 @@
++using Gtk 4.0;
++using Adw 1;
++
++template $PhialSSHDialog: Adw.Dialog {
++  title: _("SSH");
++  presentation-mode: auto;
++  content-width: 360;
++  content-height: -1;
++  follows-content-size: false;
++
++  child: Adw.ToolbarView {
++    [top]
++    Adw.HeaderBar {
++      title-widget: Adw.WindowTitle ssh_title {
++        title: _("SSH");
++      };
++    }
++
++    content: Adw.PreferencesPage {
++      Adw.PreferencesGroup command_group {
++        title: _("Command");
++
++        Adw.EntryRow command_row {
++          title: _("Command");
++          editable: false;
++          show-apply-button: false;
++          styles [
++            "monospace",
++          ]
++        }
++
++        Adw.ButtonRow copy_command_button {
++          title: _("_Copy Command");
++          use-underline: true;
++        }
++      }
++
++      Adw.PreferencesGroup credentials_group {
++        title: _("Credentials");
++
++        Adw.EntryRow user_row {
++          title: _("User");
++          editable: false;
++          show-apply-button: false;
++
++          [suffix]
++          Button copy_user_button {
++            icon-name: "edit-copy-symbolic";
++            tooltip-text: _("Copy User");
++            valign: center;
++            styles [
++              "flat",
++            ]
++          }
++        }
++
++        Adw.EntryRow host_row {
++          title: _("Host");
++          editable: false;
++          show-apply-button: false;
++
++          [suffix]
++          Button copy_host_button {
++            icon-name: "edit-copy-symbolic";
++            tooltip-text: _("Copy Host");
++            valign: center;
++            styles [
++              "flat",
++            ]
++          }
++        }
++
++        Adw.EntryRow port_row {
++          title: _("Port");
++          editable: false;
++          show-apply-button: false;
++
++          [suffix]
++          Button copy_port_button {
++            icon-name: "edit-copy-symbolic";
++            tooltip-text: _("Copy Port");
++            valign: center;
++            styles [
++              "flat",
++            ]
++          }
++        }
++      }
++
++      Adw.PreferencesGroup reference_group {
++
++        Adw.EntryRow alias_row {
++          title: _("Host Alias");
++          editable: false;
++          show-apply-button: false;
++
++          [suffix]
++          Button copy_alias_button {
++            icon-name: "edit-copy-symbolic";
++            tooltip-text: _("Copy Host Alias");
++            valign: center;
++            styles [
++              "flat",
++            ]
++          }
++        }
++      }
++    };
++  };
++}
+diff --git a/internal/components/machine_page.go b/internal/components/machine_page.go
+index f6825e381ba5142ecb73c636ed1e7954e98c7a6a..373db36516c9fa42f17b0066701633c01a905166 100644
+--- a/internal/components/machine_page.go
++++ b/internal/components/machine_page.go
+@@ -60,6 +60,7 @@ 	OnStart         func(name string)
+ 	OnStop          func(name string)
+ 	OnRemoteDesktop func(name string)
+ 	OnSerialConsole func(name string)
++	OnSSH           func(name string)
+ }
+ 
+ type MachinePage struct {
+@@ -98,6 +99,7 @@ 	installStepModel    *gio.ListStore
+ 
+ 	remoteDesktopRow *adw.ActionRow
+ 	serialConsoleRow *adw.ActionRow
++	sshRow           *adw.ActionRow
+ 
+ 	callbacks []interface{}
+ }
+@@ -181,6 +183,14 @@ 	}
+ 	page.callbacks = append(page.callbacks, &onSerialConsole)
+ 	page.serialConsoleRow.ConnectActivated(&onSerialConsole)
+ 
++	onSSH := func(adw.ActionRow) {
++		if page.actions.OnSSH != nil {
++			page.actions.OnSSH(page.machineName)
++		}
++	}
++	page.callbacks = append(page.callbacks, &onSSH)
++	page.sshRow.ConnectActivated(&onSSH)
++
+ 	page.buildInstallSteps()
+ 	page.Refresh(info)
+ 
+@@ -298,6 +308,7 @@
+ func (p *MachinePage) refreshAccess(info state.MachineInfo) {
+ 	p.remoteDesktopRow.SetSensitive(info.Access.OpenRemoteDesktop)
+ 	p.serialConsoleRow.SetSensitive(info.Access.OpenSerialConsole)
++	p.sshRow.SetSensitive(info.Access.OpenSSH)
+ }
+ 
+ func machineConfigurationEditable(status state.MachineStatus) bool {
+@@ -625,6 +636,7 @@ 		typeClass.BindTemplateChildFull("busy_indicator_label", false, 0)
+ 		typeClass.BindTemplateChildFull("install_group", false, 0)
+ 		typeClass.BindTemplateChildFull("remote_desktop_row", false, 0)
+ 		typeClass.BindTemplateChildFull("serial_console_row", false, 0)
++		typeClass.BindTemplateChildFull("ssh_row", false, 0)
+ 
+ 		objClass := (*gobject.ObjectClass)(unsafe.Pointer(tc))
+ 
+@@ -661,6 +673,7 @@ 				busyIndicatorLabel  gtk.Label
+ 				installGroup        adw.PreferencesGroup
+ 				remoteDesktopRow    adw.ActionRow
+ 				serialConsoleRow    adw.ActionRow
++				sshRow              adw.ActionRow
+ 			)
+ 
+ 			parent.Widget.GetTemplateChild(
+@@ -755,6 +768,10 @@ 			parent.Widget.GetTemplateChild(
+ 				gTypeMachinePage,
+ 				"serial_console_row",
+ 			).Cast(&serialConsoleRow)
++			parent.Widget.GetTemplateChild(
++				gTypeMachinePage,
++				"ssh_row",
++			).Cast(&sshRow)
+ 
+ 			p := &MachinePage{
+ 				NavigationPage: parent,
+@@ -783,6 +800,7 @@ 				installGroup:        &installGroup,
+ 
+ 				remoteDesktopRow: &remoteDesktopRow,
+ 				serialConsoleRow: &serialConsoleRow,
++				sshRow:           &sshRow,
+ 
+ 				callbacks: []interface{}{},
+ 			}
+diff --git a/internal/components/main_window.go b/internal/components/main_window.go
+index 031c47bd016a1a398d6b8a3be3b4790d2bdd8504..0ba64b4164a88093be984b0995f0e4f9782323a9 100644
+--- a/internal/components/main_window.go
++++ b/internal/components/main_window.go
+@@ -79,11 +79,13 @@ 	editMachineAction     *gio.SimpleAction
+ 	machineLogsAction     *gio.SimpleAction
+ 	remoteDesktopAction   *gio.SimpleAction
+ 	serialConsoleAction   *gio.SimpleAction
++	sshAction             *gio.SimpleAction
+ 
+ 	addTokenDialog      *AddTokenDialog
+ 	grantDialog         *GrantDialog
+ 	remoteDesktopDialog *RemoteDesktopDialog
+ 	serialConsoleDialog *SerialConsoleDialog
++	sshDialog           *SSHDialog
+ 
+ 	preferencesAction *gio.SimpleAction
+ 
+@@ -202,6 +204,18 @@ 	serialConsoleAction.SetEnabled(false)
+ 	window.serialConsoleAction = serialConsoleAction
+ 	window.AddAction(serialConsoleAction)
+ 
++	sshAction := gio.NewSimpleAction("ssh", nil)
++	onSSH := func(gio.SimpleAction, uintptr) {
++		window.withCurrentMachine(func(info state.MachineInfo) {
++			window.sshDialog.Open(info.Name, &window.ApplicationWindow.Widget)
++		})
++	}
++	window.callbacks = append(window.callbacks, &onSSH)
++	sshAction.ConnectActivate(&onSSH)
++	sshAction.SetEnabled(false)
++	window.sshAction = sshAction
++	window.AddAction(sshAction)
++
+ 	addTokenDialog := NewAddTokenDialog(window.ctx, window.store, window.log)
+ 	window.addTokenDialog = (*AddTokenDialog)(unsafe.Pointer(addTokenDialog.Widget.GetData(dataKeyGoInstance)))
+ 
+@@ -213,6 +227,9 @@ 	window.remoteDesktopDialog = (*RemoteDesktopDialog)(unsafe.Pointer(remoteDesktopDialog.Widget.GetData(dataKeyGoInstance)))
+ 
+ 	serialConsoleDialog := NewSerialConsoleDialog(window.log, window.toast)
+ 	window.serialConsoleDialog = (*SerialConsoleDialog)(unsafe.Pointer(serialConsoleDialog.Widget.GetData(dataKeyGoInstance)))
++
++	sshDialog := NewSSHDialog(window.log, window.toast)
++	window.sshDialog = (*SSHDialog)(unsafe.Pointer(sshDialog.Widget.GetData(dataKeyGoInstance)))
+ 
+ 	createMachineAction := gio.NewSimpleAction("newMachine", nil)
+ 	onCreateMachine := func(gio.SimpleAction, uintptr) {
+@@ -518,6 +535,7 @@ 		w.machineLogsAction,
+ 		w.editMachineAction,
+ 		w.remoteDesktopAction,
+ 		w.serialConsoleAction,
++		w.sshAction,
+ 	} {
+ 		action.SetEnabled(false)
+ 	}
+@@ -531,6 +549,7 @@ 	w.machineLogsAction.SetEnabled(info.Status != state.MachineStatusNotInstalled)
+ 	w.editMachineAction.SetEnabled(machineConfigurationEditable(info.Status))
+ 	w.remoteDesktopAction.SetEnabled(info.Access.OpenRemoteDesktop)
+ 	w.serialConsoleAction.SetEnabled(info.Access.OpenSerialConsole)
++	w.sshAction.SetEnabled(info.Access.OpenSSH)
+ }
+ 
+ func (w *MainWindow) openMachineLog(name string) error {
+@@ -809,6 +828,10 @@ 				}
+ 
+ 				if w.serialConsoleDialog != nil {
+ 					w.serialConsoleDialog.Widget.Object.Unref()
++				}
++
++				if w.sshDialog != nil {
++					w.sshDialog.Widget.Object.Unref()
+ 				}
+ 
+ 				pinner.Unpin()
+diff --git a/internal/components/ssh_dialog.go b/internal/components/ssh_dialog.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..5347422f756bc3c63931ae3476c21d1be239927b
+--- /dev/null
++++ b/internal/components/ssh_dialog.go
+@@ -0,0 +1,215 @@
++package components
++
++import (
++	"log/slog"
++	"runtime"
++	"unsafe"
++
++	"codeberg.org/pojntfx/phial/assets/resources"
++	"codeberg.org/puregotk/puregotk/v4/adw"
++	"codeberg.org/puregotk/puregotk/v4/glib"
++	"codeberg.org/puregotk/puregotk/v4/gobject"
++	"codeberg.org/puregotk/puregotk/v4/gtk"
++	. "github.com/pojntfx/go-gettext/pkg/i18n"
++)
++
++var gTypeSSHDialog gobject.Type
++
++type SSHDialog struct {
++	adw.Dialog
++
++	log      *slog.Logger
++	onNotice func(string)
++
++	title      *adw.WindowTitle
++	commandRow *adw.EntryRow
++	userRow    *adw.EntryRow
++	hostRow    *adw.EntryRow
++	portRow    *adw.EntryRow
++	aliasRow   *adw.EntryRow
++
++	copyCommandButton *adw.ButtonRow
++	copyUserButton    *gtk.Button
++	copyHostButton    *gtk.Button
++	copyPortButton    *gtk.Button
++	copyAliasButton   *gtk.Button
++
++	callbacks []interface{}
++}
++
++func NewSSHDialog(log *slog.Logger, onNotice func(string)) SSHDialog {
++	obj := gobject.NewObject(gTypeSSHDialog, "css-name")
++	gobject.IncreaseRef(obj.GoPointer())
++
++	var v SSHDialog
++	obj.Cast(&v)
++
++	dialog := (*SSHDialog)(unsafe.Pointer(obj.GetData(dataKeyGoInstance)))
++	dialog.log = log
++	dialog.onNotice = onNotice
++
++	onCopyCommand := func(adw.ButtonRow) {
++		dialog.copy(dialog.commandRow.GetText(), L("Command copied"))
++	}
++	dialog.callbacks = append(dialog.callbacks, &onCopyCommand)
++	dialog.copyCommandButton.ConnectActivated(&onCopyCommand)
++
++	onCopyUser := func(gtk.Button) {
++		dialog.copy(dialog.userRow.GetText(), L("User copied"))
++	}
++	dialog.callbacks = append(dialog.callbacks, &onCopyUser)
++	dialog.copyUserButton.ConnectClicked(&onCopyUser)
++
++	onCopyHost := func(gtk.Button) {
++		dialog.copy(dialog.hostRow.GetText(), L("Host copied"))
++	}
++	dialog.callbacks = append(dialog.callbacks, &onCopyHost)
++	dialog.copyHostButton.ConnectClicked(&onCopyHost)
++
++	onCopyPort := func(gtk.Button) {
++		dialog.copy(dialog.portRow.GetText(), L("Port copied"))
++	}
++	dialog.callbacks = append(dialog.callbacks, &onCopyPort)
++	dialog.copyPortButton.ConnectClicked(&onCopyPort)
++
++	onCopyAlias := func(gtk.Button) {
++		dialog.copy(dialog.aliasRow.GetText(), L("Host alias copied"))
++	}
++	dialog.callbacks = append(dialog.callbacks, &onCopyAlias)
++	dialog.copyAliasButton.ConnectClicked(&onCopyAlias)
++
++	return v
++}
++
++func (d *SSHDialog) Open(name string, parent *gtk.Widget) {
++	d.title.SetSubtitle(name)
++
++	// TODO: Remove this mock once actual implementation exists
++	d.commandRow.SetText("ssh " + name)
++	d.userRow.SetText("phial")
++	d.hostRow.SetText(name)
++	d.portRow.SetText("vsock")
++	d.aliasRow.SetText(name)
++
++	d.Dialog.SetContentHeight(-1)
++	d.Present(parent)
++}
++
++func (d *SSHDialog) copy(value string, message string) {
++	if display := d.Widget.GetDisplay(); display != nil {
++		display.GetClipboard().SetText(value)
++	}
++
++	d.notify(message)
++}
++
++func (d *SSHDialog) notify(message string) {
++	if d.onNotice != nil {
++		d.onNotice(message)
++	}
++}
++
++func init() {
++	var classInit gobject.ClassInitFunc = func(tc *gobject.TypeClass, u uintptr) {
++		typeClass := (*gtk.WidgetClass)(unsafe.Pointer(tc))
++		typeClass.SetTemplateFromResource(resources.ResourceSSHDialogUIPath)
++		typeClass.BindTemplateChildFull("ssh_title", false, 0)
++		typeClass.BindTemplateChildFull("command_row", false, 0)
++		typeClass.BindTemplateChildFull("copy_command_button", false, 0)
++		typeClass.BindTemplateChildFull("user_row", false, 0)
++		typeClass.BindTemplateChildFull("copy_user_button", false, 0)
++		typeClass.BindTemplateChildFull("host_row", false, 0)
++		typeClass.BindTemplateChildFull("copy_host_button", false, 0)
++		typeClass.BindTemplateChildFull("port_row", false, 0)
++		typeClass.BindTemplateChildFull("copy_port_button", false, 0)
++		typeClass.BindTemplateChildFull("alias_row", false, 0)
++		typeClass.BindTemplateChildFull("copy_alias_button", false, 0)
++
++		objClass := (*gobject.ObjectClass)(unsafe.Pointer(tc))
++		objClass.OverrideConstructed(func(o *gobject.Object) {
++			parentObjClass := (*gobject.ObjectClass)(unsafe.Pointer(tc.PeekParent()))
++			parentObjClass.GetConstructed()(o)
++
++			var parent adw.Dialog
++			o.Cast(&parent)
++			parent.InitTemplate()
++
++			var (
++				title             adw.WindowTitle
++				commandRow        adw.EntryRow
++				copyCommandButton adw.ButtonRow
++				userRow           adw.EntryRow
++				copyUserButton    gtk.Button
++				hostRow           adw.EntryRow
++				copyHostButton    gtk.Button
++				portRow           adw.EntryRow
++				copyPortButton    gtk.Button
++				aliasRow          adw.EntryRow
++				copyAliasButton   gtk.Button
++			)
++
++			children := []struct {
++				name   string
++				target gobject.Ptr
++			}{
++				{name: "ssh_title", target: &title},
++				{name: "command_row", target: &commandRow},
++				{name: "copy_command_button", target: &copyCommandButton},
++				{name: "user_row", target: &userRow},
++				{name: "copy_user_button", target: &copyUserButton},
++				{name: "host_row", target: &hostRow},
++				{name: "copy_host_button", target: &copyHostButton},
++				{name: "port_row", target: &portRow},
++				{name: "copy_port_button", target: &copyPortButton},
++				{name: "alias_row", target: &aliasRow},
++				{name: "copy_alias_button", target: &copyAliasButton},
++			}
++			for _, child := range children {
++				parent.Widget.GetTemplateChild(gTypeSSHDialog, child.name).Cast(child.target)
++			}
++
++			d := &SSHDialog{
++				Dialog:            parent,
++				title:             &title,
++				commandRow:        &commandRow,
++				copyCommandButton: &copyCommandButton,
++				userRow:           &userRow,
++				copyUserButton:    &copyUserButton,
++				hostRow:           &hostRow,
++				copyHostButton:    &copyHostButton,
++				portRow:           &portRow,
++				copyPortButton:    &copyPortButton,
++				aliasRow:          &aliasRow,
++				copyAliasButton:   &copyAliasButton,
++				callbacks:         []interface{}{},
++			}
++
++			var pinner runtime.Pinner
++			pinner.Pin(d)
++
++			var cleanupCallback glib.DestroyNotify = func(data uintptr) {
++				for _, callback := range d.callbacks {
++					if err := glib.UnrefCallback(callback); err != nil {
++						d.log.Error("Could not unref callback", "err", err)
++					}
++				}
++
++				pinner.Unpin()
++			}
++			o.SetDataFull(dataKeyGoInstance, uintptr(unsafe.Pointer(d)), &cleanupCallback)
++		})
++	}
++
++	var instanceInit gobject.InstanceInitFunc = func(ti *gobject.TypeInstance, tc *gobject.TypeClass) {}
++	var parentQuery gobject.TypeQuery
++	gobject.NewTypeQuery(adw.DialogGLibType(), &parentQuery)
++	gTypeSSHDialog = gobject.TypeRegisterStaticSimple(
++		parentQuery.Type,
++		"PhialSSHDialog",
++		parentQuery.ClassSize,
++		&classInit,
++		parentQuery.InstanceSize,
++		&instanceInit,
++		0,
++	)
++}
+diff --git a/pkg/state/access.go b/pkg/state/access.go
+index 0ec0094f3ec09b53895c734c4e7b6d448f93a731..e98b023a2b0189a86a2457f3875a094bc6e18a4b 100644
+--- a/pkg/state/access.go
++++ b/pkg/state/access.go
+@@ -3,4 +3,5 @@
+ type MachineAccessActions struct {
+ 	OpenRemoteDesktop bool
+ 	OpenSerialConsole bool
++	OpenSSH           bool
+ }
+diff --git a/pkg/state/constants.go b/pkg/state/constants.go
+index 1a37541db42abf2e49bedf18c855ee8b7f99d173..6eaa445ebad4a5cd70679a27980bb80127a9f07c 100644
+--- a/pkg/state/constants.go
++++ b/pkg/state/constants.go
+@@ -102,6 +102,7 @@ 	triggerMachineAgentUpdated  machineTrigger = "agentUpdated"
+ 
+ 	triggerMachineOpenRemoteDesktop machineTrigger = "openRemoteDesktop"
+ 	triggerMachineOpenSerialConsole machineTrigger = "openSerialConsole"
++	triggerMachineOpenSSH           machineTrigger = "openSSH"
+ )
+ 
+ type grantState string
+diff --git a/pkg/state/machine.go b/pkg/state/machine.go
+index 1f0757b2bb4ce0ad2e6c78fab366cda66d823766..6d6109b618cc568086de313515ea0ef6d5fb424f 100644
+--- a/pkg/state/machine.go
++++ b/pkg/state/machine.go
+@@ -227,6 +227,7 @@ 		Permit(triggerMachineRestart, machineRestarting).
+ 		Permit(triggerMachineUpdateAgent, machineUpdatingAgent).
+ 		Ignore(triggerMachineOpenRemoteDesktop, m.isReady).
+ 		Ignore(triggerMachineOpenSerialConsole).
++		Ignore(triggerMachineOpenSSH, m.isReady).
+ 		OnExitWith(triggerMachineUpdateAgent, m.rememberRunningResume).
+ 		OnEntry(m.onRunning)
+ 
+@@ -268,6 +269,13 @@ 		return MachineAccessActions{}, err
+ 	}
+ 
+ 	actions.OpenSerialConsole = permitted
++
++	permitted, err = m.machine.CanFireCtx(ctx, triggerMachineOpenSSH, ready)
++	if err != nil {
++		return MachineAccessActions{}, err
++	}
++
++	actions.OpenSSH = permitted
+ 
+ 	return actions, nil
+ }
+
