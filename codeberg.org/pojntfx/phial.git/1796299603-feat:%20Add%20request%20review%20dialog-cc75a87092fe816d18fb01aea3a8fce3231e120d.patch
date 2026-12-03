@@ -1,0 +1,671 @@
+From cc75a87092fe816d18fb01aea3a8fce3231e120d Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Thu, 03 Dec 2026 13:06:43 +0100
+Subject: [PATCH] feat: Add request review dialog
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/assets/resources/index.go b/assets/resources/index.go
+index e5d2bda6dd381d54dd9beeee929f0c6955320c93..848b26bcecb2008221ea69bedfcd8978724e9e26 100644
+--- a/assets/resources/index.go
++++ b/assets/resources/index.go
+@@ -45,6 +45,7 @@ 	ResourceMachineSettingsDialogUIPath   = path.Join(AppPath, "machine-settings-dialog.ui")
+ 	ResourceMachinePageUIPath             = path.Join(AppPath, "machine-page.ui")
+ 	ResourceAddTokenDialogUIPath          = path.Join(AppPath, "add-token-dialog.ui")
+ 	ResourceGrantDialogUIPath             = path.Join(AppPath, "grant-dialog.ui")
++	ResourceRequestsDialogUIPath          = path.Join(AppPath, "requests-dialog.ui")
+ 	ResourceRemoteDesktopDialogUIPath     = path.Join(AppPath, "remote-desktop-dialog.ui")
+ 	ResourceSerialConsoleDialogUIPath     = path.Join(AppPath, "serial-console-dialog.ui")
+ 	ResourceSSHDialogUIPath               = path.Join(AppPath, "ssh-dialog.ui")
+diff --git a/assets/resources/index.gresource.xml b/assets/resources/index.gresource.xml
+index 434b90a477da3a86c095400dd6f876959470c071..69caff40b125982036fe3c0561201eff5232f05a 100644
+--- a/assets/resources/index.gresource.xml
++++ b/assets/resources/index.gresource.xml
+@@ -10,6 +10,7 @@         <file>machine-settings-dialog.ui</file>
+         <file>machine-page.ui</file>
+         <file>add-token-dialog.ui</file>
+         <file>grant-dialog.ui</file>
++        <file>requests-dialog.ui</file>
+         <file>remote-desktop-dialog.ui</file>
+         <file>serial-console-dialog.ui</file>
+         <file>ssh-dialog.ui</file>
+diff --git a/assets/resources/requests-dialog.blp b/assets/resources/requests-dialog.blp
+new file mode 100644
+index 0000000000000000000000000000000000000000..31db4440e2c78657c23ed9dc5b5615ce54ac7c5a
+--- /dev/null
++++ b/assets/resources/requests-dialog.blp
+@@ -0,0 +1,41 @@
++using Gtk 4.0;
++using Adw 1;
++
++template $PhialRequestsDialog: Adw.Dialog {
++  title: _("Requests");
++  presentation-mode: auto;
++  content-width: 520;
++  content-height: 600;
++  follows-content-size: false;
++
++  child: Adw.ToolbarView requests_dialog_toolbar {
++    [top]
++    Adw.HeaderBar {
++      [start]
++      ToggleButton requests_search_button {
++        active: bind requests_search_bar.search-mode-enabled bidirectional;
++        icon-name: "system-search-symbolic";
++        tooltip-text: _("Search Requests");
++      }
++
++      title-widget: Adw.WindowTitle {
++        title: _("Requests");
++      };
++    }
++
++    [top]
++    SearchBar requests_search_bar {
++      key-capture-widget: requests_dialog_toolbar;
++
++      SearchEntry requests_search_entry {
++        placeholder-text: _("Search requests");
++        max-width-chars: 28;
++        search-delay: 100;
++      }
++    }
++
++    content: Adw.PreferencesPage {
++      Adw.PreferencesGroup requests_pending_group {}
++    };
++  };
++}
+diff --git a/assets/resources/window.blp b/assets/resources/window.blp
+index 66d99c0f674ccf3c5dcce62d3d9a4ac5986ba7e9..ff5832e06df8adba4d60fb939e33e69121923f6c 100644
+--- a/assets/resources/window.blp
++++ b/assets/resources/window.blp
+@@ -123,6 +123,14 @@                   menu-model: main_menu;
+                 }
+               }
+ 
++              [top]
++              Adw.Banner requests_banner {
++                title: _("Requests from machines");
++                button-label: _("_View Requests");
++                action-name: "win.viewRequests";
++                revealed: false;
++              }
++
+               content: Adw.Sidebar sidebar {
+                 vexpand: true;
+ 
+diff --git a/internal/components/grants.go b/internal/components/grants.go
+index e453b09db2f7b902d314645bd0980b153e619955..9ec5ac9607114e853b8a85bcadd7f282e1fabe6e 100644
+--- a/internal/components/grants.go
++++ b/internal/components/grants.go
+@@ -476,19 +476,12 @@ 	return target.Machine + ", " + terms
+ }
+ 
+ func grantTerms(grant state.GrantSnapshot) string {
+-	parts := []string{}
+-	if grant.MaxUses == 0 {
+-		parts = append(parts, L("unlimited uses"))
+-	} else {
+-		parts = append(parts, fmt.Sprintf(L("%d of %d uses remaining"), grant.RemainingUses, grant.MaxUses))
++	uses := L("unlimited uses")
++	if grant.MaxUses != 0 {
++		uses = fmt.Sprintf(L("%d of %d uses remaining"), grant.RemainingUses, grant.MaxUses)
+ 	}
+ 
+-	parts = append(parts, expiryTerms(grant.ExpiresAt)...)
+-	if grant.Persistent {
+-		parts = append(parts, L("restores on restart"))
+-	}
+-
+-	return strings.Join(parts, ", ")
++	return formatTerms(uses, grant.ExpiresAt, grant.Persistent)
+ }
+ 
+ func expiryTerms(expiresAt time.Time) []string {
+@@ -558,3 +551,119 @@ 		&instanceInit,
+ 		0,
+ 	)
+ }
++
++func (w *MainWindow) populateRequests() {
++	pending := 0
++	for _, request := range w.store.Requests() {
++		if (request.Status == state.RequestStatusPending || request.Status == state.RequestStatusAwaitingConfirmation) && w.store.IsExternalRequest(request.ID) {
++			pending++
++		}
++	}
++
++	w.requestsBanner.SetRevealed(pending > 0)
++	if pending == 1 {
++		w.requestsBanner.SetTitle(L("1 request"))
++	} else {
++		w.requestsBanner.SetTitle(fmt.Sprintf(L("%d requests"), pending))
++	}
++	w.requestsDialog.Refresh(w)
++}
++
++func (w *MainWindow) confirmGrantRequest(request state.RequestSnapshot) {
++	body := fmt.Sprintf(L("This grants access to %v for %v. Terms: %v."), grantTargetTitle(request.ID, request.Target), request.Target.Machine, requestTerms(request))
++	if request.Target.Machine == "" {
++		body = fmt.Sprintf(L("This grants access to %v. Terms: %v."), grantTargetTitle(request.ID, request.Target), requestTerms(request))
++	}
++
++	dialog := adw.NewAlertDialog(L("Grant Access?"), body)
++	dialog.AddResponse("cancel", L("_Cancel"))
++	dialog.AddResponse("confirm", L("_Grant"))
++	dialog.SetResponseAppearance("confirm", adw.ResponseSuggestedValue)
++	dialog.SetCloseResponse("cancel")
++
++	var onResponse func(adw.AlertDialog, string)
++	onResponse = func(_ adw.AlertDialog, response string) {
++		if response != "confirm" {
++			return
++		}
++
++		if err := w.store.ConfirmRequest(w.ctx, request.ID); err != nil {
++			w.reportGrantError(L("Could not confirm the request"), err)
++
++			return
++		}
++
++		w.toast(L("Request approved"))
++	}
++	w.grantCallbacks = append(w.grantCallbacks, &onResponse)
++	dialog.ConnectResponse(&onResponse)
++	dialog.Present(&w.ApplicationWindow.Widget)
++}
++
++func (w *MainWindow) confirmDenyRequest(request state.RequestSnapshot) {
++	body := fmt.Sprintf(L("This denies access to %v for %v."), grantTargetTitle(request.ID, request.Target), request.Target.Machine)
++	if request.Target.Machine == "" {
++		body = fmt.Sprintf(L("This denies access to %v."), grantTargetTitle(request.ID, request.Target))
++	}
++
++	dialog := adw.NewAlertDialog(L("Deny Request?"), body)
++	dialog.AddResponse("cancel", L("_Cancel"))
++	dialog.AddResponse("deny", L("_Deny"))
++	dialog.SetResponseAppearance("deny", adw.ResponseDestructiveValue)
++	dialog.SetCloseResponse("cancel")
++
++	var onResponse func(adw.AlertDialog, string)
++	onResponse = func(_ adw.AlertDialog, response string) {
++		if response != "deny" {
++			return
++		}
++
++		if err := w.store.DenyRequest(w.ctx, request.ID); err != nil {
++			w.reportGrantError(L("Could not deny the request"), err)
++
++			return
++		}
++
++		w.toast(L("Request denied"))
++	}
++	w.grantCallbacks = append(w.grantCallbacks, &onResponse)
++	dialog.ConnectResponse(&onResponse)
++	dialog.Present(&w.ApplicationWindow.Widget)
++}
++
++func formatTerms(uses string, expiresAt time.Time, persistent bool) string {
++	parts := []string{uses}
++
++	parts = append(parts, expiryTerms(expiresAt)...)
++	if persistent {
++		parts = append(parts, L("restores on restart"))
++	}
++
++	return strings.Join(parts, ", ")
++}
++
++func requestTerms(request state.RequestSnapshot) string {
++	uses := L("unlimited uses")
++	if request.MaxUses != 0 {
++		uses = fmt.Sprintf(L("%d uses"), request.MaxUses)
++	}
++
++	return formatTerms(uses, request.ExpiresAt, request.Persistent)
++}
++
++func requestStatusText(status state.RequestStatus) string {
++	switch status {
++	case state.RequestStatusPending:
++		return L("Pending")
++	case state.RequestStatusAwaitingConfirmation:
++		return L("Awaiting")
++	case state.RequestStatusApproved:
++		return L("Approved")
++	case state.RequestStatusDenied:
++		return L("Denied")
++	case state.RequestStatusTimedOut:
++		return L("Timed Out")
++	default:
++		return ""
++	}
++}
+diff --git a/internal/components/main_window.go b/internal/components/main_window.go
+index cf7783b24d86e0580c6a2a22a07e880bce1c840e..be39e644166ea028c6ea945a0544ad79a8e8d7ec 100644
+--- a/internal/components/main_window.go
++++ b/internal/components/main_window.go
+@@ -109,6 +109,9 @@ 	grantsRestorableGroup *adw.PreferencesGroup
+ 	grantsEmptyStatusPage *adw.StatusPage
+ 	grantsStack           *gtk.Stack
+ 
++	requestsDialog *RequestsDialog
++	requestsBanner *adw.Banner
++
+ 	searchSecretsAction *gio.SimpleAction
+ 	searchGrantsAction  *gio.SimpleAction
+ 	viewGrantsAction    *gio.SimpleAction
+@@ -251,6 +254,14 @@ 	searchGrantsAction.ConnectActivate(&onSearchGrants)
+ 	searchGrantsAction.SetEnabled(false)
+ 	window.searchGrantsAction = searchGrantsAction
+ 	window.AddAction(searchGrantsAction)
++
++	viewRequestsAction := gio.NewSimpleAction("viewRequests", nil)
++	onViewRequests := func(gio.SimpleAction, uintptr) {
++		window.requestsDialog.Present(&window.ApplicationWindow.Widget)
++	}
++	window.callbacks = append(window.callbacks, &onViewRequests)
++	viewRequestsAction.ConnectActivate(&onViewRequests)
++	window.AddAction(viewRequestsAction)
+ 
+ 	grantsBackAction := gio.NewSimpleAction("grantsBack", nil)
+ 	onGrantsBack := func(gio.SimpleAction, uintptr) {
+@@ -363,6 +374,9 @@
+ 	grantDialog := NewGrantDialog(window.ctx, window.store, window.settings, window.log, window.toast)
+ 	window.grantDialog = (*GrantDialog)(unsafe.Pointer(grantDialog.Widget.GetData(dataKeyGoInstance)))
+ 
++	requestsDialog := NewRequestsDialog(window)
++	window.requestsDialog = (*RequestsDialog)(unsafe.Pointer(requestsDialog.Widget.GetData(dataKeyGoInstance)))
++
+ 	remoteDesktopDialog := NewRemoteDesktopDialog(window.log, window.toast)
+ 	window.remoteDesktopDialog = (*RemoteDesktopDialog)(unsafe.Pointer(remoteDesktopDialog.Widget.GetData(dataKeyGoInstance)))
+ 
+@@ -670,6 +684,7 @@ 	w.searchGrantsAction.SetEnabled(w.currentPage == contentPageGrants)
+ 
+ 	w.populateSecrets()
+ 	w.populateGrants()
++	w.populateRequests()
+ 	w.refreshGrantsBackButton()
+ 	if w.grantDialog.managing {
+ 		w.grantDialog.populateManageGrants()
+@@ -1088,6 +1103,7 @@ 		typeClass.BindTemplateChildFull("grants_active_group", false, 0)
+ 		typeClass.BindTemplateChildFull("grants_restorable_group", false, 0)
+ 		typeClass.BindTemplateChildFull("grants_empty_status_page", false, 0)
+ 		typeClass.BindTemplateChildFull("grants_stack", false, 0)
++		typeClass.BindTemplateChildFull("requests_banner", false, 0)
+ 
+ 		objClass := (*gobject.ObjectClass)(unsafe.Pointer(tc))
+ 
+@@ -1123,6 +1139,7 @@ 				grantsActiveGroup     adw.PreferencesGroup
+ 				grantsRestorableGroup adw.PreferencesGroup
+ 				grantsEmptyStatusPage adw.StatusPage
+ 				grantsStack           gtk.Stack
++				requestsBanner        adw.Banner
+ 			)
+ 
+ 			parent.Widget.GetTemplateChild(
+@@ -1213,6 +1230,10 @@ 			parent.Widget.GetTemplateChild(
+ 				gTypeMainWindow,
+ 				"grants_stack",
+ 			).Cast(&grantsStack)
++			parent.Widget.GetTemplateChild(
++				gTypeMainWindow,
++				"requests_banner",
++			).Cast(&requestsBanner)
+ 
+ 			w := &MainWindow{
+ 				ApplicationWindow: parent,
+@@ -1246,6 +1267,7 @@ 				grantsActiveGroup:     &grantsActiveGroup,
+ 				grantsRestorableGroup: &grantsRestorableGroup,
+ 				grantsEmptyStatusPage: &grantsEmptyStatusPage,
+ 				grantsStack:           &grantsStack,
++				requestsBanner:        &requestsBanner,
+ 
+ 				callbacks:         []interface{}{},
+ 				secretsCallbacks:  []interface{}{},
+diff --git a/internal/components/requests_dialog.go b/internal/components/requests_dialog.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..1ac84cb74278112a22478af3f506552aba5375dc
+--- /dev/null
++++ b/internal/components/requests_dialog.go
+@@ -0,0 +1,305 @@
++package components
++
++import (
++	"log/slog"
++	"runtime"
++	"strings"
++	"unsafe"
++
++	"codeberg.org/pojntfx/phial/assets/resources"
++	"codeberg.org/pojntfx/phial/pkg/state"
++	"codeberg.org/puregotk/puregotk/v4/adw"
++	"codeberg.org/puregotk/puregotk/v4/gio"
++	"codeberg.org/puregotk/puregotk/v4/glib"
++	"codeberg.org/puregotk/puregotk/v4/gobject"
++	"codeberg.org/puregotk/puregotk/v4/gtk"
++	. "github.com/pojntfx/go-gettext/pkg/i18n"
++)
++
++var gTypeRequestsDialog gobject.Type
++
++type requestsRowItem struct {
++	gobject.Object
++
++	request    state.RequestSnapshot
++	emptyTitle string
++}
++
++var (
++	gTypeRequestsRowItem gobject.Type
++	destroyRequestsModel glib.DestroyNotify = func(uintptr) {}
++)
++
++func newRequestsRowItem(request state.RequestSnapshot) requestsRowItem {
++	obj := gobject.NewObjectWithProperties(gTypeRequestsRowItem, 0, nil, nil)
++
++	var v requestsRowItem
++	obj.Cast(&v)
++
++	item := (*requestsRowItem)(unsafe.Pointer(obj.GetData(dataKeyGoInstance)))
++	item.request = request
++
++	return v
++}
++
++func newRequestsEmptyRowItem(title string) requestsRowItem {
++	obj := gobject.NewObjectWithProperties(gTypeRequestsRowItem, 0, nil, nil)
++
++	var v requestsRowItem
++	obj.Cast(&v)
++
++	item := (*requestsRowItem)(unsafe.Pointer(obj.GetData(dataKeyGoInstance)))
++	item.emptyTitle = title
++
++	return v
++}
++
++func appendRequestsRowItem(model *gio.ListStore, item requestsRowItem) {
++	model.Append(&item.Object)
++	item.Unref()
++}
++
++type RequestsDialog struct {
++	adw.Dialog
++
++	log *slog.Logger
++
++	pendingGroup *adw.PreferencesGroup
++	searchEntry  *gtk.SearchEntry
++	searchButton *gtk.ToggleButton
++
++	createRow gtk.ListBoxCreateWidgetFunc
++	callbacks []interface{}
++}
++
++func NewRequestsDialog(window *MainWindow) RequestsDialog {
++	obj := gobject.NewObject(gTypeRequestsDialog, "css-name")
++	gobject.IncreaseRef(obj.GoPointer())
++
++	var v RequestsDialog
++	obj.Cast(&v)
++
++	dialog := (*RequestsDialog)(unsafe.Pointer(obj.GetData(dataKeyGoInstance)))
++	dialog.log = window.log
++	dialog.createRow = gtk.ListBoxCreateWidgetFunc(window.createRequestRow)
++	window.callbacks = append(window.callbacks, &dialog.createRow)
++
++	onSearchChanged := func(gtk.SearchEntry) {
++		window.populateRequests()
++	}
++	dialog.callbacks = append(dialog.callbacks, &onSearchChanged)
++	dialog.searchEntry.ConnectSearchChanged(&onSearchChanged)
++
++	return v
++}
++
++func (d *RequestsDialog) Refresh(window *MainWindow) {
++	query := strings.ToLower(strings.TrimSpace(d.searchEntry.GetText()))
++	model := gio.NewListStore(gTypeRequestsRowItem)
++	pending := 0
++	matches := 0
++	for _, request := range window.store.Requests() {
++		switch request.Status {
++		case state.RequestStatusPending, state.RequestStatusAwaitingConfirmation:
++			if !window.store.IsExternalRequest(request.ID) {
++				continue
++			}
++			pending++
++			if !grantSearchMatches(query, request.Target, request.Status) {
++				continue
++			}
++			matches++
++
++			appendRequestsRowItem(model, newRequestsRowItem(request))
++		}
++	}
++	if matches == 0 {
++		title := L("No Requests")
++		if pending > 0 {
++			title = L("No Matching Requests")
++		}
++
++		appendRequestsRowItem(model, newRequestsEmptyRowItem(title))
++	}
++
++	d.pendingGroup.BindModel(model, &d.createRow, 0, &destroyRequestsModel)
++	model.Unref()
++}
++
++func (w *MainWindow) createRequestRow(itemPtr uintptr, _ uintptr) uintptr {
++	obj := gobject.ObjectNewFromInternalPtr(itemPtr)
++	item := (*requestsRowItem)(unsafe.Pointer(obj.GetData(dataKeyGoInstance)))
++
++	if item.emptyTitle != "" {
++		row := adw.NewActionRow()
++		row.SetTitle(item.emptyTitle)
++		row.AddCssClass("dim-label")
++		row.SetSensitive(false)
++
++		return row.GoPointer()
++	}
++
++	request := item.request
++	row := adw.NewActionRow()
++	row.SetUseMarkup(false)
++	row.SetIconName(grantKindIcon(request.Target.Kind))
++	row.SetTitle(grantTargetTitle(request.ID, request.Target))
++	row.SetSubtitle(requestStatusText(request.Status) + ", " + grantTargetSubtitle(request.Target, requestTerms(request)))
++	row.SetTitleLines(1)
++	row.SetSubtitleLines(1)
++
++	approveButton := w.newGrantRowAction(
++		"object-select-symbolic",
++		L("Approve Request"),
++		request.Status == state.RequestStatusPending,
++		false,
++		func() {
++			if err := w.store.ApproveRequest(w.ctx, request.ID); err != nil {
++				w.reportGrantError(L("Could not approve the request"), err)
++			}
++		},
++	)
++	approveButton.AddCssClass("success")
++	row.AddSuffix(&approveButton.Widget)
++	w.addGrantRowActions(row, L("Request Menu"), false, []grantRowMenuAction{
++		{
++			label:     L("Confirm..."),
++			sensitive: request.Status == state.RequestStatusAwaitingConfirmation,
++			activate: func() {
++				w.confirmGrantRequest(request)
++			},
++		},
++		{
++			label:     L("Cancel Confirmation"),
++			sensitive: request.Status == state.RequestStatusAwaitingConfirmation,
++			activate: func() {
++				if err := w.store.CancelRequest(w.ctx, request.ID); err != nil {
++					w.reportGrantError(L("Could not cancel the confirmation"), err)
++
++					return
++				}
++
++				w.toast(L("Confirmation cancelled"))
++			},
++		},
++		{
++			label:       L("Deny Request..."),
++			sensitive:   request.Status == state.RequestStatusPending || request.Status == state.RequestStatusAwaitingConfirmation,
++			destructive: true,
++			activate: func() {
++				w.confirmDenyRequest(request)
++			},
++		},
++	})
++
++	return row.GoPointer()
++}
++
++func init() {
++	var classInit gobject.ClassInitFunc = func(tc *gobject.TypeClass, u uintptr) {
++		typeClass := (*gtk.WidgetClass)(unsafe.Pointer(tc))
++		typeClass.SetTemplateFromResource(resources.ResourceRequestsDialogUIPath)
++		typeClass.BindTemplateChildFull("requests_pending_group", false, 0)
++		typeClass.BindTemplateChildFull("requests_search_entry", false, 0)
++		typeClass.BindTemplateChildFull("requests_search_button", false, 0)
++
++		objClass := (*gobject.ObjectClass)(unsafe.Pointer(tc))
++		objClass.OverrideConstructed(func(o *gobject.Object) {
++			parentObjClass := (*gobject.ObjectClass)(unsafe.Pointer(tc.PeekParent()))
++			parentObjClass.GetConstructed()(o)
++
++			var parent adw.Dialog
++			o.Cast(&parent)
++			parent.InitTemplate()
++
++			var (
++				pendingGroup adw.PreferencesGroup
++				searchEntry  gtk.SearchEntry
++				searchButton gtk.ToggleButton
++			)
++
++			children := []struct {
++				name   string
++				target gobject.Ptr
++			}{
++				{name: "requests_pending_group", target: &pendingGroup},
++				{name: "requests_search_entry", target: &searchEntry},
++				{name: "requests_search_button", target: &searchButton},
++			}
++			for _, child := range children {
++				parent.Widget.GetTemplateChild(gTypeRequestsDialog, child.name).Cast(child.target)
++			}
++
++			d := &RequestsDialog{
++				Dialog:       parent,
++				pendingGroup: &pendingGroup,
++				searchEntry:  &searchEntry,
++				searchButton: &searchButton,
++				callbacks:    []interface{}{},
++			}
++
++			var pinner runtime.Pinner
++			pinner.Pin(d)
++
++			var cleanupCallback glib.DestroyNotify = func(data uintptr) {
++				for _, callback := range d.callbacks {
++					if err := glib.UnrefCallback(callback); err != nil {
++						d.log.Error("Could not unref callback", "err", err)
++					}
++				}
++				pinner.Unpin()
++			}
++			o.SetDataFull(dataKeyGoInstance, uintptr(unsafe.Pointer(d)), &cleanupCallback)
++		})
++	}
++
++	var instanceInit gobject.InstanceInitFunc = func(ti *gobject.TypeInstance, tc *gobject.TypeClass) {}
++	var parentQuery gobject.TypeQuery
++	gobject.NewTypeQuery(adw.DialogGLibType(), &parentQuery)
++	gTypeRequestsDialog = gobject.TypeRegisterStaticSimple(
++		parentQuery.Type,
++		"PhialRequestsDialog",
++		parentQuery.ClassSize,
++		&classInit,
++		parentQuery.InstanceSize,
++		&instanceInit,
++		0,
++	)
++
++	var itemClassInit gobject.ClassInitFunc = func(tc *gobject.TypeClass, u uintptr) {
++		objClass := (*gobject.ObjectClass)(unsafe.Pointer(tc))
++
++		objClass.OverrideConstructed(func(o *gobject.Object) {
++			parentObjClass := (*gobject.ObjectClass)(unsafe.Pointer(tc.PeekParent()))
++			parentObjClass.GetConstructed()(o)
++
++			var parent gobject.Object
++			o.Cast(&parent)
++
++			item := &requestsRowItem{
++				Object: parent,
++			}
++
++			var pinner runtime.Pinner
++			pinner.Pin(item)
++
++			var cleanupCallback glib.DestroyNotify = func(data uintptr) {
++				pinner.Unpin()
++			}
++			o.SetDataFull(dataKeyGoInstance, uintptr(unsafe.Pointer(item)), &cleanupCallback)
++		})
++	}
++
++	var itemInstanceInit gobject.InstanceInitFunc = func(ti *gobject.TypeInstance, tc *gobject.TypeClass) {}
++	var itemParentQuery gobject.TypeQuery
++	gobject.NewTypeQuery(gobject.TypeObjectVal, &itemParentQuery)
++	gTypeRequestsRowItem = gobject.TypeRegisterStaticSimple(
++		itemParentQuery.Type,
++		"PhialRequestsRowItem",
++		itemParentQuery.ClassSize,
++		&itemClassInit,
++		itemParentQuery.InstanceSize,
++		&itemInstanceInit,
++		0,
++	)
++}
+diff --git a/pkg/state/store.go b/pkg/state/store.go
+index a3c89d3b43c854eeb4e101480d5a719dd1dc00e4..d5669445df260fc6b4e7c8fd1a1168e0591a337c 100644
+--- a/pkg/state/store.go
++++ b/pkg/state/store.go
+@@ -125,9 +125,9 @@ 		machines: map[string]*machineEntry{},
+ 		grants:   map[string]*Grant{},
+ 		requests: map[string]*Request{},
+ 
+-		requestTargets: map[string]GrantTarget{},
++		requestTargets:  map[string]GrantTarget{},
+ 		requestExternal: map[string]bool{},
+-		grantTargets:   map[string]GrantTarget{},
++		grantTargets:    map[string]GrantTarget{},
+ 
+ 		machineStatuses:     map[string]MachineStatus{},
+ 		machineInstallSteps: map[string]InstallStep{},
+@@ -372,9 +372,13 @@ 	defer s.mu.Unlock()
+ 
+ 	config.SecureBoot = true
+ 
+-	return s.addMachine(ctx, config)
+-}
++	if err := s.addMachine(ctx, config); err != nil {
++		return err
++	}
+ 
++	// TODO: Remove this mock once actual implementation exists
++	return s.addRequest(ctx, config.Name+" request", GrantTarget{}, 1, time.Now().Add(time.Hour), false, time.Now().Add(time.Hour), true)
++}
+ 
+ func (s *Store) addMachine(ctx context.Context, config MachineConfig) error {
+ 	if config.Name == "" {
+
