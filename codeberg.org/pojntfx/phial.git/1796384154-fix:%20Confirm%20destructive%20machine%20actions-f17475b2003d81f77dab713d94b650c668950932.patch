@@ -1,0 +1,225 @@
+From f17475b2003d81f77dab713d94b650c668950932 Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Fri, 04 Dec 2026 12:35:54 +0100
+Subject: [PATCH] fix: Confirm destructive machine actions
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/assets/resources/machine-page.blp b/assets/resources/machine-page.blp
+index e6c43f699ba85e29294f6e0ea44cae4a43a71b00..c9d42cd869128f1cded30078775f356d384c2cfb 100644
+--- a/assets/resources/machine-page.blp
++++ b/assets/resources/machine-page.blp
+@@ -354,27 +354,29 @@
+ menu machine_menu {
+   section {
+     item {
+-      label: _("_Logs");
+-      action: "win.machineLogs";
++      label: _("_Restart...");
++      action: "win.restartMachine";
+     }
+ 
+     item {
+-      label: _("Re_provision Guest Agent");
++      label: _("Re_provision...");
+       action: "win.reprovisionMachine";
+     }
+ 
+     item {
+-      label: _("_Restart");
+-      action: "win.restartMachine";
++      label: _("_Delete...");
++      action: "win.deleteMachine";
+     }
++  }
+ 
++  section {
+     item {
+-      label: _("_Delete Machine...");
+-      action: "win.deleteMachine";
++      label: _("_Open Logs");
++      action: "win.machineLogs";
+     }
+ 
+     item {
+-      label: _("_Open Storage Location");
++      label: _("Open _Storage Location");
+       action: "win.openStorageLocation";
+     }
+   }
+diff --git a/internal/components/main_window.go b/internal/components/main_window.go
+index 63424bcfb75fb40066abb2169907c1a862da178c..a9a58b12f81fd14948bba1e80f67dc9b9381aa6f 100644
+--- a/internal/components/main_window.go
++++ b/internal/components/main_window.go
+@@ -85,6 +85,9 @@ 	remoteDesktopAction       *gio.SimpleAction
+ 	serialConsoleAction       *gio.SimpleAction
+ 	sshAction                 *gio.SimpleAction
+ 	openStorageLocationAction *gio.SimpleAction
++	restartMachineAction      *gio.SimpleAction
++	reprovisionMachineAction  *gio.SimpleAction
++	deleteMachineAction       *gio.SimpleAction
+ 	shareFolderAction         *gio.SimpleAction
+ 	addUSBDeviceAction        *gio.SimpleAction
+ 	addUSBHubAction           *gio.SimpleAction
+@@ -354,6 +357,42 @@ 	openStorageLocationAction.ConnectActivate(&onOpenStorageLocation)
+ 	openStorageLocationAction.SetEnabled(false)
+ 	window.openStorageLocationAction = openStorageLocationAction
+ 	window.AddAction(openStorageLocationAction)
++
++	restartMachineAction := gio.NewSimpleAction("restartMachine", nil)
++	onRestartMachine := func(gio.SimpleAction, uintptr) {
++		window.withCurrentMachine(func(info state.MachineInfo) {
++			window.confirmRestartMachine(info)
++		})
++	}
++	window.callbacks = append(window.callbacks, &onRestartMachine)
++	restartMachineAction.ConnectActivate(&onRestartMachine)
++	restartMachineAction.SetEnabled(false)
++	window.restartMachineAction = restartMachineAction
++	window.AddAction(restartMachineAction)
++
++	reprovisionMachineAction := gio.NewSimpleAction("reprovisionMachine", nil)
++	onReprovisionMachine := func(gio.SimpleAction, uintptr) {
++		window.withCurrentMachine(func(info state.MachineInfo) {
++			window.confirmReprovisionMachine(info)
++		})
++	}
++	window.callbacks = append(window.callbacks, &onReprovisionMachine)
++	reprovisionMachineAction.ConnectActivate(&onReprovisionMachine)
++	reprovisionMachineAction.SetEnabled(false)
++	window.reprovisionMachineAction = reprovisionMachineAction
++	window.AddAction(reprovisionMachineAction)
++
++	deleteMachineAction := gio.NewSimpleAction("deleteMachine", nil)
++	onDeleteMachine := func(gio.SimpleAction, uintptr) {
++		window.withCurrentMachine(func(info state.MachineInfo) {
++			window.confirmDeleteMachine(info.Name)
++		})
++	}
++	window.callbacks = append(window.callbacks, &onDeleteMachine)
++	deleteMachineAction.ConnectActivate(&onDeleteMachine)
++	deleteMachineAction.SetEnabled(false)
++	window.deleteMachineAction = deleteMachineAction
++	window.AddAction(deleteMachineAction)
+ 
+ 	shareFolderAction := gio.NewSimpleAction("shareFolder", nil)
+ 	onShareFolder := func(gio.SimpleAction, uintptr) {
+@@ -956,6 +995,97 @@
+ 	w.contentView.Pop()
+ }
+ 
++func (w *MainWindow) confirmRestartMachine(info state.MachineInfo) {
++	dialog := adw.NewAlertDialog(
++		L("Restart Machine?"),
++		fmt.Sprintf(L("This restarts %v."), info.Name),
++	)
++	dialog.AddResponse("cancel", L("_Cancel"))
++	dialog.AddResponse("restart", L("_Restart"))
++	dialog.SetResponseAppearance("restart", adw.ResponseDestructiveValue)
++	dialog.SetCloseResponse("cancel")
++
++	var onResponse func(adw.AlertDialog, string)
++	onResponse = func(_ adw.AlertDialog, response string) {
++		if response != "restart" {
++			return
++		}
++
++		if err := w.store.Restart(w.ctx, info.Name); err != nil {
++			w.log.Error("Could not restart machine", "err", err)
++		}
++	}
++	w.callbacks = append(w.callbacks, &onResponse)
++	dialog.ConnectResponse(&onResponse)
++	dialog.Present(&w.ApplicationWindow.Widget)
++}
++
++func (w *MainWindow) confirmReprovisionMachine(info state.MachineInfo) {
++	dialog := adw.NewAlertDialog(
++		L("Reprovision Machine?"),
++		fmt.Sprintf(L("This reinstalls the guest agent in %v. No data is lost."), info.Name),
++	)
++	dialog.AddResponse("cancel", L("_Cancel"))
++	dialog.AddResponse("reprovision", L("_Reprovision"))
++	dialog.SetResponseAppearance("reprovision", adw.ResponseDestructiveValue)
++	dialog.SetCloseResponse("cancel")
++
++	var onResponse func(adw.AlertDialog, string)
++	onResponse = func(_ adw.AlertDialog, response string) {
++		if response != "reprovision" {
++			return
++		}
++
++		if err := w.store.UpdateAgent(w.ctx, info.Name); err != nil {
++			w.log.Error("Could not reprovision guest agent", "err", err)
++		}
++	}
++	w.callbacks = append(w.callbacks, &onResponse)
++	dialog.ConnectResponse(&onResponse)
++	dialog.Present(&w.ApplicationWindow.Widget)
++}
++
++func (w *MainWindow) confirmDeleteMachine(name string) {
++	dialog := adw.NewAlertDialog(
++		L("Delete the Machine?"),
++		fmt.Sprintf(L("This deletes %s and its disk image. You cannot undo this."), name),
++	)
++	dialog.AddResponse("cancel", L("_Cancel"))
++	dialog.AddResponse("delete", L("_Delete"))
++	dialog.SetResponseAppearance("delete", adw.ResponseDestructiveValue)
++	dialog.SetCloseResponse("cancel")
++
++	var onResponse func(adw.AlertDialog, string)
++	onResponse = func(_ adw.AlertDialog, response string) {
++		if response != "delete" {
++			return
++		}
++
++		if err := w.store.DeleteMachine(w.ctx, name); err != nil {
++			w.log.Error("Could not delete machine", "err", err)
++
++			return
++		}
++
++		if err := os.RemoveAll(filepath.Join(w.machinesFolder(), name)); err != nil {
++			w.log.Error("Could not delete machine disk image", "err", err)
++			w.toast(L("Could not delete the machine disk image"))
++		}
++
++		if page := w.machinePages[name]; page != nil {
++			w.contentView.Remove(&page.NavigationPage)
++			delete(w.machinePages, name)
++		}
++		if w.currentPage == machinePageTag(name) {
++			w.currentPage = ""
++		}
++		w.refresh()
++	}
++	w.callbacks = append(w.callbacks, &onResponse)
++	dialog.ConnectResponse(&onResponse)
++	dialog.Present(&w.ApplicationWindow.Widget)
++}
++
+ func (w *MainWindow) withCurrentMachine(callback func(state.MachineInfo)) {
+ 	info, ok := w.currentMachine()
+ 	if !ok {
+@@ -977,6 +1107,9 @@ func (w *MainWindow) refreshMachineActions() {
+ 	for _, action := range []*gio.SimpleAction{
+ 		w.machineLogsAction,
+ 		w.editMachineAction,
++		w.restartMachineAction,
++		w.reprovisionMachineAction,
++		w.deleteMachineAction,
+ 		w.guestApplicationsAction,
+ 		w.remoteDesktopAction,
+ 		w.serialConsoleAction,
+@@ -996,6 +1129,9 @@ 	}
+ 
+ 	w.machineLogsAction.SetEnabled(info.Status != state.MachineStatusNotInstalled)
+ 	w.editMachineAction.SetEnabled(machineConfigurationEditable(info.Status))
++	w.restartMachineAction.SetEnabled(info.Status == state.MachineStatusRunning)
++	w.reprovisionMachineAction.SetEnabled(info.Status == state.MachineStatusStopped || info.Status == state.MachineStatusRunning)
++	w.deleteMachineAction.SetEnabled(machineConfigurationEditable(info.Status))
+ 	w.guestApplicationsAction.SetEnabled(info.Access.OpenGuestApplications)
+ 	w.remoteDesktopAction.SetEnabled(info.Access.OpenRemoteDesktop)
+ 	w.serialConsoleAction.SetEnabled(info.Access.OpenSerialConsole)
+
