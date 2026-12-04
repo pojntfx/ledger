@@ -1,0 +1,223 @@
+From 527bf4d2a849057a6f1363e70b7400f7dcf80ca2 Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Fri, 04 Dec 2026 14:10:42 +0100
+Subject: [PATCH] fix: Reject duplicate machine names in the dialogs
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/assets/resources/create-machine-dialog.blp b/assets/resources/create-machine-dialog.blp
+index 8e290bea1dd2a0928e625ac07dec0a28a3946dc7..17d1abb54c16906652f48dcb2b6b33b01685490b 100644
+--- a/assets/resources/create-machine-dialog.blp
++++ b/assets/resources/create-machine-dialog.blp
+@@ -134,7 +134,7 @@   };
+ }
+ 
+ Popover name_error_popover {
+-  Label {
++  Label name_error_label {
+     label: _("Use a hostname like dev-vm or dev.example");
+     wrap: true;
+     max-width-chars: 40;
+diff --git a/assets/resources/machine-settings-dialog.blp b/assets/resources/machine-settings-dialog.blp
+index 016af4768cb85ab272e31da85591d027a5065178..cdfec165ce1aa5090c9540c1b74c8aeab6fbc784 100644
+--- a/assets/resources/machine-settings-dialog.blp
++++ b/assets/resources/machine-settings-dialog.blp
+@@ -192,7 +192,7 @@   };
+ }
+ 
+ Popover name_error_popover {
+-  Label {
++  Label name_error_label {
+     label: _("Use a hostname like dev-vm or dev.example");
+     wrap: true;
+     max-width-chars: 40;
+diff --git a/internal/components/create_machine_dialog.go b/internal/components/create_machine_dialog.go
+index 22adf6522b9ed6e187b9554e7eab9776c83f8856..bc5fe2ff09b41f20a27e7dc58af3daae1d086d83 100644
+--- a/internal/components/create_machine_dialog.go
++++ b/internal/components/create_machine_dialog.go
+@@ -40,6 +40,16 @@
+ 	return name != "" && hostnameValidator.Var(name, "hostname_rfc1123,max=253") == nil
+ }
+ 
++func machineNameExists(store *state.Store, name string) bool {
++	for _, machine := range store.Machines() {
++		if machine.Name == name {
++			return true
++		}
++	}
++
++	return false
++}
++
+ type CreateMachineDialog struct {
+ 	adw.Dialog
+ 
+@@ -54,6 +64,7 @@ 	createButton *gtk.Button
+ 
+ 	nameRow             *adw.EntryRow
+ 	nameErrorButton     *gtk.MenuButton
++	nameErrorLabel      *gtk.Label
+ 	memoryRow           *adw.SpinRow
+ 	memoryWarningButton *gtk.MenuButton
+ 	diskRow             *adw.SpinRow
+@@ -80,7 +91,7 @@ 	dialog.onCreated = onCreated
+ 
+ 	onCreate := func(gtk.Button) {
+ 		name := strings.TrimSpace(dialog.nameRow.GetText())
+-		if !validMachineName(name) {
++		if !validMachineName(name) || machineNameExists(dialog.store, name) {
+ 			return
+ 		}
+ 
+@@ -241,20 +252,27 @@
+ func (w *CreateMachineDialog) validateAlias() {
+ 	name := strings.TrimSpace(w.nameRow.GetText())
+ 	valid := validMachineName(name)
++	taken := valid && machineNameExists(w.store, name)
+ 
+-	w.createButton.SetSensitive(valid)
++	w.createButton.SetSensitive(valid && !taken)
+ 
+-	if name == "" || valid {
+-		w.nameRow.RemoveCssClass("error")
+-		w.nameRow.SetTooltipText("")
+-		w.nameErrorButton.SetVisible(false)
++	w.nameRow.RemoveCssClass("error")
++	w.nameErrorButton.SetVisible(false)
+ 
++	if name == "" {
+ 		return
+ 	}
+ 
+-	w.nameRow.AddCssClass("error")
+-	w.nameRow.SetTooltipText(L("Use a hostname like dev-vm or dev.example"))
+-	w.nameErrorButton.SetVisible(true)
++	if !valid {
++		w.nameErrorLabel.SetText(L("Use a hostname like dev-vm or dev.example"))
++	} else if taken {
++		w.nameErrorLabel.SetText(L("A machine with this name already exists"))
++	}
++
++	if !valid || taken {
++		w.nameRow.AddCssClass("error")
++		w.nameErrorButton.SetVisible(true)
++	}
+ }
+ 
+ func availableMemoryGiB() (float64, bool) {
+@@ -299,6 +317,7 @@ 		typeClass.SetTemplateFromResource(resources.ResourceCreateMachineDialogUIPath)
+ 		typeClass.BindTemplateChildFull("create_machine_button", false, 0)
+ 		typeClass.BindTemplateChildFull("name_row", false, 0)
+ 		typeClass.BindTemplateChildFull("name_error_button", false, 0)
++		typeClass.BindTemplateChildFull("name_error_label", false, 0)
+ 		typeClass.BindTemplateChildFull("memory_row", false, 0)
+ 		typeClass.BindTemplateChildFull("memory_warning_button", false, 0)
+ 		typeClass.BindTemplateChildFull("disk_row", false, 0)
+@@ -319,6 +338,7 @@ 			var (
+ 				createButton        gtk.Button
+ 				nameRow             adw.EntryRow
+ 				nameErrorButton     gtk.MenuButton
++				nameErrorLabel      gtk.Label
+ 				memoryRow           adw.SpinRow
+ 				memoryWarningButton gtk.MenuButton
+ 				diskRow             adw.SpinRow
+@@ -339,6 +359,10 @@ 				"name_error_button",
+ 			).Cast(&nameErrorButton)
+ 			parent.Widget.GetTemplateChild(
+ 				gTypeCreateMachineDialog,
++				"name_error_label",
++			).Cast(&nameErrorLabel)
++			parent.Widget.GetTemplateChild(
++				gTypeCreateMachineDialog,
+ 				"memory_row",
+ 			).Cast(&memoryRow)
+ 			parent.Widget.GetTemplateChild(
+@@ -360,6 +384,7 @@
+ 				createButton:        &createButton,
+ 				nameRow:             &nameRow,
+ 				nameErrorButton:     &nameErrorButton,
++				nameErrorLabel:      &nameErrorLabel,
+ 				memoryRow:           &memoryRow,
+ 				memoryWarningButton: &memoryWarningButton,
+ 				diskRow:             &diskRow,
+diff --git a/internal/components/machine_settings_dialog.go b/internal/components/machine_settings_dialog.go
+index 7a819c88a5c73451dac018666f3a41888158e95d..b98f6ff202616cb58ebaf91f0012e5f60b2d82e6 100644
+--- a/internal/components/machine_settings_dialog.go
++++ b/internal/components/machine_settings_dialog.go
+@@ -67,6 +67,7 @@ 	title                *adw.WindowTitle
+ 	saveButton           *gtk.Button
+ 	nameRow              *adw.EntryRow
+ 	nameErrorButton      *gtk.MenuButton
++	nameErrorLabel       *gtk.Label
+ 	cpuRow               *adw.SpinRow
+ 	memoryRow            *adw.SpinRow
+ 	memoryWarningButton  *gtk.MenuButton
+@@ -101,7 +102,7 @@ 	setMachineChoiceModel(dialog.audioRow, machineAudioChoices())
+ 
+ 	onSave := func(gtk.Button) {
+ 		name := strings.TrimSpace(dialog.nameRow.GetText())
+-		if !validMachineName(name) {
++		if !validMachineName(name) || (name != dialog.machineName && machineNameExists(dialog.store, name)) {
+ 			return
+ 		}
+ 
+@@ -224,12 +225,24 @@
+ func (d *MachineSettingsDialog) validateName() {
+ 	name := strings.TrimSpace(d.nameRow.GetText())
+ 	valid := validMachineName(name)
+-	d.saveButton.SetSensitive(valid)
++	taken := valid && name != d.machineName && machineNameExists(d.store, name)
++
++	d.saveButton.SetSensitive(valid && !taken)
+ 
+ 	d.nameRow.RemoveCssClass("error")
+ 	d.nameErrorButton.SetVisible(false)
+ 
+-	if name != "" && !valid {
++	if name == "" {
++		return
++	}
++
++	if !valid {
++		d.nameErrorLabel.SetText(L("Use a hostname like dev-vm or dev.example"))
++	} else if taken {
++		d.nameErrorLabel.SetText(L("A machine with this name already exists"))
++	}
++
++	if !valid || taken {
+ 		d.nameRow.AddCssClass("error")
+ 		d.nameErrorButton.SetVisible(true)
+ 	}
+@@ -270,6 +283,7 @@ 		typeClass.BindTemplateChildFull("settings_title", false, 0)
+ 		typeClass.BindTemplateChildFull("save_button", false, 0)
+ 		typeClass.BindTemplateChildFull("name_row", false, 0)
+ 		typeClass.BindTemplateChildFull("name_error_button", false, 0)
++		typeClass.BindTemplateChildFull("name_error_label", false, 0)
+ 		typeClass.BindTemplateChildFull("cpu_row", false, 0)
+ 		typeClass.BindTemplateChildFull("memory_row", false, 0)
+ 		typeClass.BindTemplateChildFull("memory_warning_button", false, 0)
+@@ -298,6 +312,7 @@ 				title                adw.WindowTitle
+ 				saveButton           gtk.Button
+ 				nameRow              adw.EntryRow
+ 				nameErrorButton      gtk.MenuButton
++				nameErrorLabel       gtk.Label
+ 				cpuRow               adw.SpinRow
+ 				memoryRow            adw.SpinRow
+ 				memoryWarningButton  gtk.MenuButton
+@@ -315,6 +330,7 @@ 			parent.Widget.GetTemplateChild(gTypeMachineSettingsDialog, "settings_title").Cast(&title)
+ 			parent.Widget.GetTemplateChild(gTypeMachineSettingsDialog, "save_button").Cast(&saveButton)
+ 			parent.Widget.GetTemplateChild(gTypeMachineSettingsDialog, "name_row").Cast(&nameRow)
+ 			parent.Widget.GetTemplateChild(gTypeMachineSettingsDialog, "name_error_button").Cast(&nameErrorButton)
++			parent.Widget.GetTemplateChild(gTypeMachineSettingsDialog, "name_error_label").Cast(&nameErrorLabel)
+ 			parent.Widget.GetTemplateChild(gTypeMachineSettingsDialog, "cpu_row").Cast(&cpuRow)
+ 			parent.Widget.GetTemplateChild(gTypeMachineSettingsDialog, "memory_row").Cast(&memoryRow)
+ 			parent.Widget.GetTemplateChild(gTypeMachineSettingsDialog, "memory_warning_button").Cast(&memoryWarningButton)
+@@ -333,6 +349,7 @@ 				title:                &title,
+ 				saveButton:           &saveButton,
+ 				nameRow:              &nameRow,
+ 				nameErrorButton:      &nameErrorButton,
++				nameErrorLabel:       &nameErrorLabel,
+ 				cpuRow:               &cpuRow,
+ 				memoryRow:            &memoryRow,
+ 				memoryWarningButton:  &memoryWarningButton,
+
