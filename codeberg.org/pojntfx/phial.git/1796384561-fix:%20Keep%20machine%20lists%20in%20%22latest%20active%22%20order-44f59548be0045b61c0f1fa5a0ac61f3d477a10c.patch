@@ -1,0 +1,183 @@
+From 44f59548be0045b61c0f1fa5a0ac61f3d477a10c Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Fri, 04 Dec 2026 12:42:41 +0100
+Subject: [PATCH] fix: Keep machine lists in "latest active" order
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/pkg/state/access_test.go b/pkg/state/access_test.go
+index bc47c9a42903d71b9243432639cd432d5587b2f1..e34d6acc4931efab105bbda16aff7ab64fca0731 100644
+--- a/pkg/state/access_test.go
++++ b/pkg/state/access_test.go
+@@ -45,8 +45,14 @@ 		require.NotEqual(t, device.ID, available.ID)
+ 	}
+ 
+ 	machines := s.Machines()
+-	machines[0].Devices[0].Name = "Changed"
+-	require.Equal(t, device.Name, s.Machines()[0].Devices[0].Name)
++	index := 0
++	for i, machine := range machines {
++		if machine.Name == "m1" {
++			index = i
++		}
++	}
++	machines[index].Devices[0].Name = "Changed"
++	require.Equal(t, device.Name, s.Machines()[index].Devices[0].Name)
+ 
+ 	require.NoError(t, s.Start(t.Context(), "m1"))
+ 	require.ErrorIs(t, s.RemoveUSBDevice(t.Context(), "m1", device.ID), ErrCouldNotFindUSBDevice)
+diff --git a/pkg/state/machine.go b/pkg/state/machine.go
+index f4ed8ce37c38cdd2b34e5b0c63578dd7840e406d..b57c7be23c7bf47da1150c1568282521df6e3d24 100644
+--- a/pkg/state/machine.go
++++ b/pkg/state/machine.go
+@@ -3,6 +3,7 @@
+ import (
+ 	"context"
+ 	"log/slog"
++	"time"
+ 
+ 	"github.com/qmuntal/stateless"
+ )
+@@ -99,6 +100,7 @@ 	NetLAN          MachineNetwork
+ 	NetFallback     MachineNetwork
+ 	SecureBoot      bool
+ 	HugePages       bool
++	LastActive      time.Time
+ 	Shares          []SharedFolder
+ 	Devices         []USBDevice
+ 	Hubs            []USBHub
+@@ -110,7 +112,6 @@ 	InstallProgress InstallProgress
+ 	Usage           MachineUsage
+ 	Access          MachineAccessActions
+ }
+-
+ 
+ func (m MachineInfo) Installed() bool {
+ 	switch m.Status {
+diff --git a/pkg/state/store.go b/pkg/state/store.go
+index 7764dd40f49226b24226a3c14f20ccf4a2ae25bd..6587f3413d6baa759e1dd8aef644ef78560e0cc1 100644
+--- a/pkg/state/store.go
++++ b/pkg/state/store.go
+@@ -1,10 +1,10 @@
+ package state
+ 
+ import (
+-	"cmp"
+ 	"context"
+ 	"log/slog"
+ 	"slices"
++	"strings"
+ 	"sync"
+ 	"time"
+ 	"uuid"
+@@ -43,6 +43,7 @@ 	devices        []USBDevice
+ 	hubs           []USBHub
+ 	ready          bool
+ 	agentOutdated  bool
++	lastActive     time.Time
+ 	lifecycleTicks int
+ 	readyTicks     int
+ }
+@@ -413,10 +414,13 @@ 		install: newInstallProgress(),
+ 		shares:  slices.Clone(config.Shares),
+ 		devices: slices.Clone(config.Devices),
+ 		hubs:    slices.Clone(config.Hubs),
++
++		lastActive: time.Now().UTC(),
+ 	}
+ 	entry.machine = NewMachine(s.ctx, s.log, &MachineHooks{
+ 		OnStatusChange: func(ctx context.Context, status MachineStatus) error {
+ 			s.machineStatuses[entry.config.Name] = status
++			entry.lastActive = time.Now().UTC()
+ 
+ 			return s.onChange(ctx)
+ 		},
+@@ -464,6 +468,7 @@ 			NetLAN:          entry.config.NetLAN,
+ 			NetFallback:     entry.config.NetFallback,
+ 			SecureBoot:      entry.config.SecureBoot,
+ 			HugePages:       entry.config.HugePages,
++			LastActive:      entry.lastActive,
+ 			Status:          status,
+ 			Ready:           entry.ready,
+ 			AgentOutdated:   entry.agentOutdated,
+@@ -478,7 +483,11 @@ 		})
+ 	}
+ 
+ 	slices.SortFunc(machines, func(a, b MachineInfo) int {
+-		return cmp.Compare(a.Name, b.Name)
++		if c := b.LastActive.Compare(a.LastActive); c != 0 {
++			return c
++		}
++
++		return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+ 	})
+ 
+ 	return machines
+@@ -508,6 +517,7 @@ 	entry.config = config
+ 	entry.shares = slices.Clone(config.Shares)
+ 	entry.devices = slices.Clone(config.Devices)
+ 	entry.hubs = slices.Clone(config.Hubs)
++	entry.lastActive = time.Now().UTC()
+ 	s.machines[config.Name] = entry
+ 
+ 	if config.Name != id {
+diff --git a/pkg/state/store_test.go b/pkg/state/store_test.go
+index 3c6f22ef549d1e7b323f620df13a02d3f52f5890..ef700192b14f8f604df0ba82e4a6b02dda9e3b31 100644
+--- a/pkg/state/store_test.go
++++ b/pkg/state/store_test.go
+@@ -568,8 +568,6 @@ 	require.Equal(t, []string{"m2"}, s.ActiveGrantTargets(GrantKindToken, "e2e_host_test"))
+ 	require.ErrorIs(t, s.RevokeAccessFrom(t.Context(), firstTarget), ErrCouldNotFindGrant)
+ }
+ 
+-
+-
+ func TestStoreUpdateMachine(t *testing.T) {
+ 	s := newTestingStore(t, func(_ context.Context) (bool, error) { return false, nil })
+ 	addInstalledTestingMachine(t, s, "m1")
+@@ -594,7 +592,12 @@ 		HugePages:   true,
+ 	}
+ 	require.NoError(t, s.UpdateMachine(t.Context(), "m1", config))
+ 
+-	machine := s.Machines()[1]
++	var machine MachineInfo
++	for _, candidate := range s.Machines() {
++		if candidate.Name == "renamed" {
++			machine = candidate
++		}
++	}
+ 	require.Equal(t, "renamed", machine.Name)
+ 	require.Equal(t, config.VCPUs, machine.VCPUs)
+ 	require.Equal(t, config.MemoryGiB, machine.MemoryGiB)
+@@ -615,7 +618,6 @@ 	require.ErrorIs(t, s.UpdateMachine(t.Context(), "renamed", MachineConfig{Name: "m2"}), ErrCouldNotUpdateMachine)
+ 	require.NoError(t, s.Start(t.Context(), "renamed"))
+ 	require.ErrorIs(t, s.UpdateMachine(t.Context(), "renamed", config), ErrCouldNotUpdateMachine)
+ }
+-
+ 
+ func TestStoreDeleteMachineCleansUpGrants(t *testing.T) {
+ 	s := newTestingStore(t, func(_ context.Context) (bool, error) { return false, nil })
+@@ -649,7 +651,6 @@ 	require.NoError(t, s.Start(t.Context(), "m2"))
+ 	require.ErrorIs(t, s.DeleteMachine(t.Context(), "m2"), ErrCouldNotDeleteMachine)
+ }
+ 
+-
+ func TestStoreRestartAndUpdateAgentResumeStates(t *testing.T) {
+ 	s := newTestingStore(t, func(_ context.Context) (bool, error) { return false, nil })
+ 	addInstalledTestingMachine(t, s, "m1")
+@@ -689,7 +690,6 @@ 	require.NoError(t, s.addRequest(t.Context(), "r1", target, 1, time.Now().Add(time.Hour), false, time.Time{}, true))
+ 	require.ErrorIs(t, s.ApproveRequest(t.Context(), "r1"), ErrCouldNotApproveRequest)
+ }
+ 
+-
+ func TestStoreRequestExternalFlag(t *testing.T) {
+ 	s := newTestingStore(t, func(_ context.Context) (bool, error) { return false, nil })
+ 	addInstalledTestingMachine(t, s, "m1")
+@@ -701,7 +701,6 @@ 	id, _, err := s.GrantAccess(t.Context(), GrantTarget{Kind: GrantKindToken, Name: "e2e_host_test", Machine: "m1"}, 0, time.Time{}, false)
+ 	require.NoError(t, err)
+ 	require.False(t, s.IsExternalRequest(id))
+ }
+-
+ 
+ func TestStoreRequestSnapshotsAreSorted(t *testing.T) {
+ 	s := newTestingStore(t, func(_ context.Context) (bool, error) { return false, nil })
+
