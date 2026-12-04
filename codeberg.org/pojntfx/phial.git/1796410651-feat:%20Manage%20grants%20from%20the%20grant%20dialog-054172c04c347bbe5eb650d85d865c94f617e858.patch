@@ -1,0 +1,580 @@
+From 054172c04c347bbe5eb650d85d865c94f617e858 Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Fri, 04 Dec 2026 19:57:31 +0100
+Subject: [PATCH] feat: Manage grants from the grant dialog
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/assets/resources/grant-action-dialog.blp b/assets/resources/grant-action-dialog.blp
+new file mode 100644
+index 0000000000000000000000000000000000000000..7cd4028c33a1e77a77e2ee1e725a3a7f81b6f2bb
+--- /dev/null
++++ b/assets/resources/grant-action-dialog.blp
+@@ -0,0 +1,38 @@
++using Gtk 4.0;
++using Adw 1;
++
++template $PhialGrantActionDialog: Adw.Dialog {
++  title: _("Grant");
++  presentation-mode: auto;
++  content-width: 360;
++  content-height: -1;
++  follows-content-size: false;
++
++  child: Adw.ToolbarView {
++    [top]
++    Adw.HeaderBar {
++      show-start-title-buttons: false;
++      show-end-title-buttons: false;
++
++      [start]
++      Button {
++        label: _("_Cancel");
++        use-underline: true;
++        action-name: "window.close";
++      }
++
++      title-widget: Adw.WindowTitle grant_action_title {};
++
++      [end]
++      Button grant_action_confirm_button {
++        styles [
++          "suggested-action",
++        ]
++      }
++    }
++
++    content: Adw.PreferencesPage {
++      Adw.PreferencesGroup grant_action_group {}
++    };
++  };
++}
+diff --git a/assets/resources/grant-dialog.blp b/assets/resources/grant-dialog.blp
+index ae50692838afc797e3c77f0e554c2a189950501d..47b557abbb5892d6fde9e43eca7b525db03232d2 100644
+--- a/assets/resources/grant-dialog.blp
++++ b/assets/resources/grant-dialog.blp
+@@ -85,7 +85,7 @@
+         Adw.SwitchRow restorable_row {
+           title: _("_Restore on Restart");
+           use-underline: true;
+-          subtitle: _("Reactivate the grant after the machine restarts");
++          subtitle: _("Reactivate a revoked grant after an app restart");
+         }
+       }
+ 
+diff --git a/assets/resources/index.go b/assets/resources/index.go
+index a07a0dbae5ad97ca6c0ecf490eed53bdd04c4148..3ea569b73a26575a6b542156b99ef3205b4e39ba 100644
+--- a/assets/resources/index.go
++++ b/assets/resources/index.go
+@@ -45,6 +45,7 @@ 	ResourceMachineSettingsDialogUIPath   = path.Join(AppPath, "machine-settings-dialog.ui")
+ 	ResourceMachinePageUIPath             = path.Join(AppPath, "machine-page.ui")
+ 	ResourceAddTokenDialogUIPath          = path.Join(AppPath, "add-token-dialog.ui")
+ 	ResourceGrantDialogUIPath             = path.Join(AppPath, "grant-dialog.ui")
++	ResourceGrantActionDialogUIPath       = path.Join(AppPath, "grant-action-dialog.ui")
+ 	ResourceHistoryDialogUIPath           = path.Join(AppPath, "history-dialog.ui")
+ 	ResourceRequestsDialogUIPath          = path.Join(AppPath, "requests-dialog.ui")
+ 	ResourceRemoteDesktopDialogUIPath     = path.Join(AppPath, "remote-desktop-dialog.ui")
+diff --git a/assets/resources/index.gresource.xml b/assets/resources/index.gresource.xml
+index 6a0b4d0d4c8d8b4efdcdbedcb6d1efcc1f7fc3f1..466f01c8434083a4ad26494ae895ffaef8c1123e 100644
+--- a/assets/resources/index.gresource.xml
++++ b/assets/resources/index.gresource.xml
+@@ -10,6 +10,7 @@         <file>machine-settings-dialog.ui</file>
+         <file>machine-page.ui</file>
+         <file>add-token-dialog.ui</file>
+         <file>grant-dialog.ui</file>
++        <file>grant-action-dialog.ui</file>
+         <file>history-dialog.ui</file>
+         <file>requests-dialog.ui</file>
+         <file>remote-desktop-dialog.ui</file>
+diff --git a/internal/components/grant_action_dialog.go b/internal/components/grant_action_dialog.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..f9cf2fb82c57d5fc72f77d4ae0b7b8c72d184da8
+--- /dev/null
++++ b/internal/components/grant_action_dialog.go
+@@ -0,0 +1,137 @@
++package components
++
++import (
++	"log/slog"
++	"runtime"
++	"unsafe"
++
++	"codeberg.org/pojntfx/phial/assets/resources"
++	"codeberg.org/puregotk/puregotk/v4/adw"
++	"codeberg.org/puregotk/puregotk/v4/glib"
++	"codeberg.org/puregotk/puregotk/v4/gobject"
++	"codeberg.org/puregotk/puregotk/v4/gtk"
++)
++
++var (
++	gTypeGrantActionDialog gobject.Type
++)
++
++type GrantActionDialog struct {
++	adw.Dialog
++
++	log *slog.Logger
++
++	title         *adw.WindowTitle
++	group         *adw.PreferencesGroup
++	confirmButton *gtk.Button
++
++	row       *gtk.Widget
++	onConfirm func()
++
++	callbacks []interface{}
++}
++
++func NewGrantActionDialog(log *slog.Logger) GrantActionDialog {
++	obj := gobject.NewObject(gTypeGrantActionDialog, "css-name")
++	gobject.IncreaseRef(obj.GoPointer())
++
++	var v GrantActionDialog
++	obj.Cast(&v)
++
++	dialog := (*GrantActionDialog)(unsafe.Pointer(obj.GetData(dataKeyGoInstance)))
++	dialog.log = log
++
++	onConfirm := func(gtk.Button) {
++		if dialog.onConfirm != nil {
++			dialog.onConfirm()
++		}
++	}
++	dialog.callbacks = append(dialog.callbacks, &onConfirm)
++	dialog.confirmButton.ConnectClicked(&onConfirm)
++
++	return v
++}
++
++func (d *GrantActionDialog) Open(title string, subtitle string, verb string, row *gtk.Widget, onConfirm func(), parent *gtk.Widget) {
++	d.SetTitle(title)
++	d.title.SetTitle(title)
++	d.title.SetSubtitle(subtitle)
++	d.confirmButton.SetLabel(verb)
++	d.confirmButton.SetUseUnderline(true)
++
++	if d.row != nil {
++		d.group.Remove(d.row)
++	}
++	d.row = row
++	d.group.Add(row)
++
++	d.onConfirm = onConfirm
++
++	d.Present(parent)
++}
++
++func init() {
++	var dialogClassInit gobject.ClassInitFunc = func(tc *gobject.TypeClass, u uintptr) {
++		typeClass := (*gtk.WidgetClass)(unsafe.Pointer(tc))
++		typeClass.SetTemplateFromResource(resources.ResourceGrantActionDialogUIPath)
++		typeClass.BindTemplateChildFull("grant_action_title", false, 0)
++		typeClass.BindTemplateChildFull("grant_action_confirm_button", false, 0)
++		typeClass.BindTemplateChildFull("grant_action_group", false, 0)
++
++		objClass := (*gobject.ObjectClass)(unsafe.Pointer(tc))
++
++		objClass.OverrideConstructed(func(o *gobject.Object) {
++			parentObjClass := (*gobject.ObjectClass)(unsafe.Pointer(tc.PeekParent()))
++			parentObjClass.GetConstructed()(o)
++
++			var parent adw.Dialog
++			o.Cast(&parent)
++
++			parent.InitTemplate()
++
++			var (
++				title         adw.WindowTitle
++				confirmButton gtk.Button
++				group         adw.PreferencesGroup
++			)
++			parent.Widget.GetTemplateChild(gTypeGrantActionDialog, "grant_action_title").Cast(&title)
++			parent.Widget.GetTemplateChild(gTypeGrantActionDialog, "grant_action_confirm_button").Cast(&confirmButton)
++			parent.Widget.GetTemplateChild(gTypeGrantActionDialog, "grant_action_group").Cast(&group)
++
++			d := &GrantActionDialog{
++				Dialog:        parent,
++				title:         &title,
++				group:         &group,
++				confirmButton: &confirmButton,
++
++				callbacks: []interface{}{},
++			}
++
++			var pinner runtime.Pinner
++			pinner.Pin(d)
++
++			var cleanupCallback glib.DestroyNotify = func(data uintptr) {
++				for _, callback := range d.callbacks {
++					if err := glib.UnrefCallback(callback); err != nil {
++						d.log.Error("Could not unref callback", "err", err)
++					}
++				}
++
++				pinner.Unpin()
++			}
++			o.SetDataFull(dataKeyGoInstance, uintptr(unsafe.Pointer(d)), &cleanupCallback)
++		})
++	}
++	var dialogInstanceInit gobject.InstanceInitFunc = func(ti *gobject.TypeInstance, tc *gobject.TypeClass) {}
++	var dialogParentQuery gobject.TypeQuery
++	gobject.NewTypeQuery(adw.DialogGLibType(), &dialogParentQuery)
++	gTypeGrantActionDialog = gobject.TypeRegisterStaticSimple(
++		dialogParentQuery.Type,
++		"PhialGrantActionDialog",
++		dialogParentQuery.ClassSize,
++		&dialogClassInit,
++		dialogParentQuery.InstanceSize,
++		&dialogInstanceInit,
++		0,
++	)
++}
+diff --git a/internal/components/grant_dialog.go b/internal/components/grant_dialog.go
+index 4b01bcc1eaf473650d75f17781ba59027d3c7b76..7198d35bfc13c60915a3483282a5db6498797a96 100644
+--- a/internal/components/grant_dialog.go
++++ b/internal/components/grant_dialog.go
+@@ -46,6 +46,7 @@ 	expiryRow         *adw.ComboRow
+ 	restorableRow     *adw.SwitchRow
+ 	manageGrantsGroup *adw.PreferencesGroup
+ 	manageGrantsList  *gtk.ListBox
++	actionDialog      *GrantActionDialog
+ 	kind              state.GrantKind
+ 	name              string
+ 	managing          bool
+@@ -64,8 +65,12 @@
+ 	dialog := (*GrantDialog)(unsafe.Pointer(obj.GetData(dataKeyGoInstance)))
+ 	dialog.ctx = ctx
+ 	dialog.store = store
++	dialog.settings = settings
+ 	dialog.log = log
+ 	dialog.onNotice = onNotice
++
++	actionDialog := NewGrantActionDialog(log)
++	dialog.actionDialog = &actionDialog
+ 	dialog.machines = []state.MachineInfo{}
+ 	dialog.manageCallbacks = []interface{}{}
+ 
+@@ -124,11 +129,8 @@
+ 	return v
+ }
+ 
+-
+ func (w *GrantDialog) Open(kind state.GrantKind, name string, parent *gtk.Widget) {
+ 	w.Dialog.SetContentWidth(360)
+-	w.Dialog.SetContentHeight(-1)
+-	w.expiryRow.SetSelected(grantExpiryIndex(state.GrantExpiry(w.settings.GetString(resources.SchemaGrantDurationKey))))
+ 	w.kind = kind
+ 	w.name = name
+ 	w.managing = false
+@@ -152,14 +154,10 @@ 	w.restorableRow.SetVisible(true)
+ 	w.usesRow.SetVisible(w.allowsUseLimit())
+ 	w.usesRow.SetValue(0)
+ 
+-	options := grantExpiryOptions()
+-	labels := make([]string, len(options))
+-	for index, option := range options {
+-		labels[index] = option.label
+-	}
+-	w.expiryRow.SetModel(gtk.NewStringList(labels))
+-	w.expiryRow.SetSelected(1)
++	w.expiryRow.SetModel(newGrantExpiryModel())
++	w.expiryRow.SetSelected(grantExpiryIndex(state.GrantExpiry(w.settings.GetString(resources.SchemaGrantDurationKey))))
+ 	w.restorableRow.SetActive(false)
++	w.Dialog.SetContentHeight(-1)
+ 
+ 	w.machines = w.machines[:0]
+ 	linked := map[string]bool{}
+@@ -233,6 +231,8 @@ 	w.confirmButton.SetSensitive(len(names) > 0)
+ }
+ 
+ func (w *GrantDialog) OpenManage(kind state.GrantKind, name string, parent *gtk.Widget) {
++	w.Dialog.SetContentWidth(520)
++	w.Dialog.SetContentHeight(600)
+ 	w.kind = kind
+ 	w.name = name
+ 	w.managing = true
+@@ -265,18 +265,24 @@ 	}
+ 	w.manageCallbacks = w.manageCallbacks[:0]
+ 	w.manageGrantsList.RemoveAll()
+ 
+-	targets := w.store.ActiveGrantTargets(w.kind, w.name)
++	grants := w.store.Grants()
+ 	query := strings.ToLower(strings.TrimSpace(w.searchEntry.GetText()))
+-	visible := []string{}
+-	for _, machine := range targets {
+-		if strings.Contains(strings.ToLower(machine), query) {
+-			visible = append(visible, machine)
++	visible := []state.GrantSnapshot{}
++	for _, grant := range grants {
++		if grant.Target.Kind != w.kind || grant.Target.Name != w.name {
++			continue
++		}
++		if grant.Status != state.GrantStatusActive && (grant.Status != state.GrantStatusRevoked || !grant.Persistent) {
++			continue
++		}
++		if strings.Contains(strings.ToLower(grant.Target.Machine), query) {
++			visible = append(visible, grant)
+ 		}
+ 	}
+ 
+ 	if len(visible) == 0 {
+-		title := L("No Active Grants")
+-		if len(targets) > 0 {
++		title := L("No Grants")
++		if len(grants) > 0 {
+ 			title = L("No Matching Grants")
+ 		}
+ 		row := adw.NewActionRow()
+@@ -288,31 +294,175 @@
+ 		return
+ 	}
+ 
+-	for _, machine := range visible {
++	for _, grant := range visible {
+ 		row := adw.NewActionRow()
+ 		row.SetIconName("computer-symbolic")
+-		row.SetTitle(machine)
++		row.SetTitle(grant.Target.Machine)
++		row.SetTitleLines(1)
++		w.addManageGrantRowActions(row, grant)
++		w.manageGrantsList.Append(&row.PreferencesRow.ListBoxRow.Widget)
++	}
++}
++
++func (w *GrantDialog) addManageGrantRowActions(row *adw.ActionRow, grant state.GrantSnapshot) {
++	if grant.Status == state.GrantStatusActive {
++		if !grant.ExpiresAt.IsZero() {
++			row.AddSuffix(&w.newManageGrantRowAction(
++				"alarm-symbolic",
++				L("Extend Expiry..."),
++				false,
++				func() {
++					w.extendGrant(grant)
++				},
++			).Widget)
++		}
++		if grant.MaxUses > 0 {
++			row.AddSuffix(&w.newManageGrantRowAction(
++				"list-add-symbolic",
++				L("Add Uses..."),
++				false,
++				func() {
++					w.addGrantUses(grant)
++				},
++			).Widget)
++		}
++		row.AddSuffix(&w.newManageGrantRowAction(
++			"list-remove-symbolic",
++			L("Revoke Grant..."),
++			true,
++			func() {
++				w.confirmRevoke(grant)
++			},
++		).Widget)
+ 
+-		button := gtk.NewButton()
+-		button.SetIconName("list-remove-symbolic")
+-		button.SetTooltipText(L("Revoke Access"))
+-		button.SetHasFrame(false)
+-		button.SetValign(gtk.AlignCenterValue)
++		return
++	}
++
++	row.AddSuffix(&w.newManageGrantRowAction(
++		"edit-undo-symbolic",
++		L("Restore Grant"),
++		false,
++		func() {
++			if err := w.store.RestoreGrant(w.ctx, grant.ID); err != nil {
++				w.reportError(L("Could not restore the grant"), err)
++
++				return
++			}
++
++			w.onNotice(L("Grant restored"))
++			w.populateManageGrants()
++		},
++	).Widget)
++	row.AddSuffix(&w.newManageGrantRowAction(
++		"user-trash-symbolic",
++		L("Delete Grant..."),
++		true,
++		func() {
++			w.confirmDelete(grant)
++		},
++	).Widget)
++}
++
++func (w *GrantDialog) newManageGrantRowAction(icon string, tooltip string, destructive bool, action func()) *gtk.Button {
++	button := gtk.NewButton()
++	button.SetIconName(icon)
++	button.SetTooltipText(tooltip)
++	button.SetValign(gtk.AlignCenterValue)
++	button.SetHasFrame(false)
++	if destructive {
+ 		button.AddCssClass("destructive-action")
++	}
+ 
+-		target := state.GrantTarget{
+-			Kind:    w.kind,
+-			Name:    w.name,
+-			Machine: machine,
++	onClicked := func(gtk.Button) {
++		action()
++	}
++	w.manageCallbacks = append(w.manageCallbacks, &onClicked)
++	button.ConnectClicked(&onClicked)
++
++	return button
++}
++
++func (w *GrantDialog) extendGrant(grant state.GrantSnapshot) {
++	options := []grantExpiryOption{}
++	labels := []string{}
++	for _, option := range grantExpiryOptions() {
++		if option.duration == 0 {
++			continue
++		}
++
++		options = append(options, option)
++		labels = append(labels, option.label)
++	}
++
++	row := adw.NewComboRow()
++	row.SetTitle(L("Extension"))
++	row.SetModel(gtk.NewStringList(labels))
++	row.SetSelected(1)
++
++	w.actionDialog.Open(L("Extend Expiry"), grant.Target.Name, L("_Extend"), &row.Widget, func() {
++		selected := int(row.GetSelected())
++		if selected < 0 || selected >= len(options) {
++			return
++		}
++
++		if err := w.store.ExtendGrant(w.ctx, grant.ID, grant.ExpiresAt.Add(options[selected].duration)); err != nil {
++			w.reportError(L("Could not extend the expiry"), err)
++
++			return
++		}
++
++		w.onNotice(L("Expiry extended"))
++		w.populateManageGrants()
++		w.actionDialog.Close()
++	}, &w.Widget)
++}
++
++func (w *GrantDialog) addGrantUses(grant state.GrantSnapshot) {
++	row := adw.NewSpinRowWithRange(1, 100, 1)
++	row.SetTitle(L("Additional Uses"))
++	row.SetValue(1)
++
++	w.actionDialog.Open(L("Add Uses"), grant.Target.Name, L("_Add Uses"), &row.Widget, func() {
++		if err := w.store.AddGrantUses(w.ctx, grant.ID, int(row.GetValue())); err != nil {
++			w.reportError(L("Could not add uses"), err)
++
++			return
++		}
++
++		w.onNotice(L("Uses added"))
++		w.populateManageGrants()
++		w.actionDialog.Close()
++	}, &w.Widget)
++}
++
++func (w *GrantDialog) confirmDelete(grant state.GrantSnapshot) {
++	dialog := adw.NewAlertDialog(
++		L("Delete Grant?"),
++		fmt.Sprintf(L("This deletes the grant for %v."), grant.Target.Name),
++	)
++	dialog.AddResponse("cancel", L("_Cancel"))
++	dialog.AddResponse("delete", L("_Delete"))
++	dialog.SetResponseAppearance("delete", adw.ResponseDestructiveValue)
++	dialog.SetCloseResponse("cancel")
++
++	var onResponse func(adw.AlertDialog, string)
++	onResponse = func(_ adw.AlertDialog, response string) {
++		if response != "delete" {
++			return
+ 		}
+-		onRevoke := func(gtk.Button) {
+-			w.confirmRevoke(target)
++
++		if err := w.store.DeleteGrant(w.ctx, grant.ID); err != nil {
++			w.reportError(L("Could not delete the grant"), err)
++
++			return
+ 		}
+-		w.manageCallbacks = append(w.manageCallbacks, &onRevoke)
+-		button.ConnectClicked(&onRevoke)
+-		row.AddSuffix(&button.Widget)
+-		w.manageGrantsList.Append(&row.PreferencesRow.ListBoxRow.Widget)
++
++		w.onNotice(L("Grant deleted"))
++		w.populateManageGrants()
+ 	}
++	w.callbacks = append(w.callbacks, &onResponse)
++	dialog.ConnectResponse(&onResponse)
++	dialog.Present(&w.Widget)
+ }
+ 
+ func (w *GrantDialog) allowsUseLimit() bool {
+@@ -394,7 +544,7 @@ 	} else if expiresAt.Sub(time.Now()) > state.ConfirmationThresholdDuration {
+ 		reasons = append(reasons, L("This access lasts longer than 1 week"))
+ 	}
+ 	if restorable {
+-		reasons = append(reasons, L("This grant reactivates after a restart"))
++		reasons = append(reasons, L("This grant reactivates after an app restart"))
+ 	}
+ 
+ 	body := strings.Join(reasons, ". ") + ". " + L("Are you sure you want to grant this access?")
+@@ -407,7 +557,7 @@
+ 	var onResponse func(adw.AlertDialog, string)
+ 	onResponse = func(_ adw.AlertDialog, response string) {
+ 		if response != "accept" {
+-			if err := w.store.DenyRequest(w.ctx, requestID); err != nil {
++			if err := w.store.CancelRequest(w.ctx, requestID); err != nil {
+ 				w.reportError(L("Could not cancel the request"), err)
+ 			}
+ 
+@@ -427,11 +577,15 @@ 	dialog.ConnectResponse(&onResponse)
+ 	dialog.Present(&w.Widget)
+ }
+ 
+-func (w *GrantDialog) confirmRevoke(target state.GrantTarget) {
+-	dialog := adw.NewAlertDialog(
+-		L("Revoke Access?"),
+-		fmt.Sprintf(L("This revokes access to %v for %v."), target.Name, target.Machine),
+-	)
++func (w *GrantDialog) confirmRevoke(grant state.GrantSnapshot) {
++	body := fmt.Sprintf(L("This revokes access to %v for %v."), grant.Target.Name, grant.Target.Machine)
++	if grant.Persistent {
++		body += L(" The grant can be restored later.")
++	} else {
++		body += L(" The grant moves to History and cannot be restored.")
++	}
++
++	dialog := adw.NewAlertDialog(L("Revoke Access?"), body)
+ 	dialog.AddResponse("cancel", L("_Cancel"))
+ 	dialog.AddResponse("revoke", L("_Revoke"))
+ 	dialog.SetResponseAppearance("revoke", adw.ResponseDestructiveValue)
+@@ -443,7 +597,7 @@ 		if response != "revoke" {
+ 			return
+ 		}
+ 
+-		if err := w.store.RevokeAccessFrom(w.ctx, target); err != nil {
++		if err := w.store.RevokeGrant(w.ctx, grant.ID); err != nil {
+ 			w.reportError(L("Could not revoke access"), err)
+ 
+ 			return
+@@ -599,6 +753,10 @@ 				for _, callback := range d.manageCallbacks {
+ 					if err := glib.UnrefCallback(callback); err != nil {
+ 						d.log.Error("Could not unref callback", "err", err)
+ 					}
++				}
++
++				if d.actionDialog != nil {
++					d.actionDialog.Dialog.Object.Unref()
+ 				}
+ 
+ 				pinner.Unpin()
+
