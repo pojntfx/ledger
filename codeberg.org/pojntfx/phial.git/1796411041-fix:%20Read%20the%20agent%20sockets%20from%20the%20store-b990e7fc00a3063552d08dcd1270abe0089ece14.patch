@@ -1,0 +1,108 @@
+From b990e7fc00a3063552d08dcd1270abe0089ece14 Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Fri, 04 Dec 2026 20:04:01 +0100
+Subject: [PATCH] fix: Read the agent sockets from the store
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/internal/components/application.go b/internal/components/application.go
+index a6c5d827ec56c80e3ef3a6bb92db4b8af41e2c5b..c97637266839cc38f52e21424a1dcf0ca6d7fef9 100644
+--- a/internal/components/application.go
++++ b/internal/components/application.go
+@@ -152,6 +152,18 @@ 					return
+ 				}
+ 			}
+ 
++			if err := store.SetSSHAgentSockets(phialApp.ctx, phialApp.settings.GetStrv(resources.SchemaSSHAgentSocketsKey)); err != nil {
++				phialApp.log.Error("Could not restore SSH agent sockets", "err", err)
++
++				return
++			}
++
++			if err := store.SetPGPAgentSocket(phialApp.ctx, phialApp.settings.GetString(resources.SchemaPGPAgentSocketKey)); err != nil {
++				phialApp.log.Error("Could not restore PGP agent socket", "err", err)
++
++				return
++			}
++
+ 			obj := NewMainWindow(phialApp.ctx, &phialApp.Application, phialApp.log, phialApp.settings, store, "application", app)
+ 
+ 			phialApp.window = (*MainWindow)(unsafe.Pointer(obj.GetData(dataKeyGoInstance)))
+diff --git a/internal/components/preferences_dialog.go b/internal/components/preferences_dialog.go
+index eef8aab0ab56a9b4a579f4f3f21159c2593faa4a..76480418f34aa527f18503c201d39a1456001c4f 100644
+--- a/internal/components/preferences_dialog.go
++++ b/internal/components/preferences_dialog.go
+@@ -93,16 +93,30 @@
+ 	secretsPreferences := NewSecretsPreferences(
+ 		dialog.parent,
+ 		dialog.log,
+-		dialog.settings.GetStrv(resources.SchemaSSHAgentSocketsKey),
+-		dialog.settings.GetString(resources.SchemaPGPAgentSocketKey),
++		dialog.store.SSHAgentSockets(),
++		dialog.store.PGPAgentSocket(),
+ 		func(sockets []string, pgpAgentSocket string) {
+-			if !dialog.settings.SetStrv(resources.SchemaSSHAgentSocketsKey, sockets) {
++			if err := dialog.store.SetSSHAgentSockets(dialog.ctx, sockets); err != nil {
++				dialog.log.Error("Could not set SSH agent sockets", "err", err)
++
++				return
++			}
++
++			if err := dialog.store.SetPGPAgentSocket(dialog.ctx, pgpAgentSocket); err != nil {
++				dialog.log.Error("Could not set PGP agent socket", "err", err)
++
++				return
++			}
++
++			if !dialog.settings.SetStrv(resources.SchemaSSHAgentSocketsKey, dialog.store.SSHAgentSockets()) {
+ 				dialog.log.Error("Could not write SSH agent sockets setting")
+ 			}
+ 
+-			if !dialog.settings.SetString(resources.SchemaPGPAgentSocketKey, pgpAgentSocket) {
++			if !dialog.settings.SetString(resources.SchemaPGPAgentSocketKey, dialog.store.PGPAgentSocket()) {
+ 				dialog.log.Error("Could not write PGP agent socket setting")
+ 			}
++
++			dialog.Refresh()
+ 		},
+ 	)
+ 	dialog.secretsPreferences = secretsPreferences
+@@ -131,8 +145,8 @@ 	}
+ 
+ 	w.machinesPreferences.SetMachinesFolder(w.store.MachinesFolder())
+ 
+-	w.secretsPreferences.SetSSHAgentSockets(w.settings.GetStrv(resources.SchemaSSHAgentSocketsKey))
+-	w.secretsPreferences.SetPGPAgentSocket(w.settings.GetString(resources.SchemaPGPAgentSocketKey))
++	w.secretsPreferences.SetSSHAgentSockets(w.store.SSHAgentSockets())
++	w.secretsPreferences.SetPGPAgentSocket(w.store.PGPAgentSocket())
+ }
+ 
+ func init() {
+@@ -157,7 +171,7 @@
+ 			var (
+ 				defaultGrantDurationRow adw.ComboRow
+ 				machinesPage            adw.PreferencesPage
+-				secretsPage  adw.PreferencesPage
++				secretsPage             adw.PreferencesPage
+ 			)
+ 
+ 			parent.Widget.GetTemplateChild(
+diff --git a/internal/components/setup_dialog.go b/internal/components/setup_dialog.go
+index 1ccc19ceeaef777490a2650ce83f39ebbc611688..d9063d9d02c0b489398952e88fe7ee37656b5821 100644
+--- a/internal/components/setup_dialog.go
++++ b/internal/components/setup_dialog.go
+@@ -96,11 +96,11 @@
+ 				return
+ 			}
+ 
+-			if !dialog.settings.SetStrv(resources.SchemaSSHAgentSocketsKey, sockets) {
++			if !dialog.settings.SetStrv(resources.SchemaSSHAgentSocketsKey, dialog.store.SSHAgentSockets()) {
+ 				dialog.log.Error("Could not write SSH agent sockets setting")
+ 			}
+ 
+-			if !dialog.settings.SetString(resources.SchemaPGPAgentSocketKey, pgpAgentSocket) {
++			if !dialog.settings.SetString(resources.SchemaPGPAgentSocketKey, dialog.store.PGPAgentSocket()) {
+ 				dialog.log.Error("Could not write PGP agent socket setting")
+ 			}
+ 
+
