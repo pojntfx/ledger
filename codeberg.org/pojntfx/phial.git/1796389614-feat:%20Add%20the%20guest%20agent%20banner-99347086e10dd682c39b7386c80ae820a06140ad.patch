@@ -1,0 +1,164 @@
+From 99347086e10dd682c39b7386c80ae820a06140ad Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Fri, 04 Dec 2026 14:06:54 +0100
+Subject: [PATCH] feat: Add the guest agent banner
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/assets/resources/machine-page.blp b/assets/resources/machine-page.blp
+index c9d42cd869128f1cded30078775f356d384c2cfb..bc51d800ecc2756312be3e3e54c0bee2296278b5 100644
+--- a/assets/resources/machine-page.blp
++++ b/assets/resources/machine-page.blp
+@@ -184,6 +184,14 @@         }
+       }
+     }
+ 
++    [top]
++    Adw.Banner agent_banner {
++      title: _("The guest agent is out of date");
++      button-label: _("_Reprovision");
++      action-name: "win.reprovisionMachine";
++      revealed: false;
++    }
++
+     content: ScrolledWindow {
+       hscrollbar-policy: never;
+       vexpand: true;
+diff --git a/internal/components/machine_page.go b/internal/components/machine_page.go
+index a6c9a2eeaccd026c017aa95f81945c93fde2655f..a94178a9be9daad32ba99ac6c4701c0b324a2463 100644
+--- a/internal/components/machine_page.go
++++ b/internal/components/machine_page.go
+@@ -120,6 +120,7 @@
+ 	machineTitle        *adw.WindowTitle
+ 	machineActionStack  *gtk.Stack
+ 	machineEditButton   *gtk.Button
++	agentBanner         *adw.Banner
+ 	overviewStateRow    *adw.ActionRow
+ 	noUsageRow          *adw.ActionRow
+ 	usageCPURow         *adw.ActionRow
+@@ -285,6 +286,17 @@ 	p.stopButton.SetSensitive(info.Status == state.MachineStatusRunning && info.Ready)
+ 	p.busyButton.SetSensitive(info.Status == state.MachineStatusStarting || info.Status == state.MachineStatusRestarting || info.Status == state.MachineStatusRunning && !info.Ready)
+ 	p.cancelInstallButton.SetSensitive(info.Status == state.MachineStatusInstalling)
+ 	p.machineEditButton.SetSensitive(machineConfigurationEditable(info.Status))
++
++	switch {
++	case info.AgentOutdated && info.Status == state.MachineStatusRunning && info.Ready:
++		p.agentBanner.SetTitle(L("The guest agent is out of date"))
++		p.agentBanner.SetButtonLabel(L("_Reprovision..."))
++		p.agentBanner.SetSensitive(true)
++		p.agentBanner.SetRevealed(true)
++	default:
++		p.agentBanner.SetRevealed(false)
++		p.agentBanner.SetSensitive(true)
++	}
+ 
+ 	if info.Status == state.MachineStatusStarting || info.Status == state.MachineStatusRunning && !info.Ready {
+ 		p.busyButtonLabel.SetTextWithMnemonic(L("_Cancel..."))
+@@ -302,7 +314,7 @@ 		p.busyIndicatorLabel.SetText(L("Stopping"))
+ 		p.busyIndicator.SetTooltipText(L("Stopping the Machine"))
+ 	case state.MachineStatusUpdatingAgent:
+ 		p.busyIndicatorLabel.SetText(L("Updating"))
+-		p.busyIndicator.SetTooltipText(L("Updating the Guest Agent"))
++		p.busyIndicator.SetTooltipText(L("Reprovisioning the Guest Agent"))
+ 	}
+ 
+ 	installing := info.Status == state.MachineStatusInstalling
+@@ -782,7 +794,7 @@ 		return L("Stopping")
+ 	case state.MachineStatusRestarting:
+ 		return L("Restarting")
+ 	case state.MachineStatusUpdatingAgent:
+-		return L("Updating the guest agent")
++		return L("Reprovisioning the guest agent")
+ 	default:
+ 		return L("Not installed")
+ 	}
+@@ -908,6 +920,7 @@ 		typeClass.SetTemplateFromResource(resources.ResourceMachinePageUIPath)
+ 		typeClass.BindTemplateChildFull("machine_title", false, 0)
+ 		typeClass.BindTemplateChildFull("machine_action_stack", false, 0)
+ 		typeClass.BindTemplateChildFull("machine_edit_button", false, 0)
++		typeClass.BindTemplateChildFull("agent_banner", false, 0)
+ 		typeClass.BindTemplateChildFull("overview_state_row", false, 0)
+ 		typeClass.BindTemplateChildFull("no_usage_row", false, 0)
+ 		typeClass.BindTemplateChildFull("usage_cpu_row", false, 0)
+@@ -948,6 +961,7 @@ 			var (
+ 				machineTitle         adw.WindowTitle
+ 				machineActionStack   gtk.Stack
+ 				machineEditButton    gtk.Button
++				agentBanner          adw.Banner
+ 				overviewStateRow     adw.ActionRow
+ 				noUsageRow           adw.ActionRow
+ 				usageCPURow          adw.ActionRow
+@@ -988,6 +1002,10 @@ 				"machine_edit_button",
+ 			).Cast(&machineEditButton)
+ 			parent.Widget.GetTemplateChild(
+ 				gTypeMachinePage,
++				"agent_banner",
++			).Cast(&agentBanner)
++			parent.Widget.GetTemplateChild(
++				gTypeMachinePage,
+ 				"overview_state_row",
+ 			).Cast(&overviewStateRow)
+ 			parent.Widget.GetTemplateChild(
+@@ -1089,6 +1107,7 @@
+ 				machineTitle:        &machineTitle,
+ 				machineActionStack:  &machineActionStack,
+ 				machineEditButton:   &machineEditButton,
++				agentBanner:         &agentBanner,
+ 				overviewStateRow:    &overviewStateRow,
+ 				noUsageRow:          &noUsageRow,
+ 				usageCPURow:         &usageCPURow,
+diff --git a/pkg/state/store.go b/pkg/state/store.go
+index 6587f3413d6baa759e1dd8aef644ef78560e0cc1..22db14e642deff655d5fdc71e1e467ccc8aa757a 100644
+--- a/pkg/state/store.go
++++ b/pkg/state/store.go
+@@ -18,10 +18,11 @@ type HostProbe func(ctx context.Context) (outdated bool, err error)
+ 
+ // TODO: Remove this mock once actual implementation exists
+ const (
+-	installDownloadTotal   = 1_200_000_000
+-	installPackagesTotal   = 412
+-	machineTransitionTicks = 2
+-	machineReadyTicks      = 2
++	installDownloadTotal    = 1_200_000_000
++	installPackagesTotal    = 412
++	machineTransitionTicks  = 2
++	machineReadyTicks       = 2
++	machineUpdateAgentTicks = 40
+ )
+ 
+ // TODO: Remove this mock once actual implementation exists
+@@ -377,6 +378,11 @@ 	config.SecureBoot = true
+ 
+ 	if err := s.addMachine(ctx, config); err != nil {
+ 		return err
++	}
++
++	// TODO: Remove this mock once actual implementation exists
++	if entry, ok := s.machines[config.Name]; ok {
++		entry.agentOutdated = true
+ 	}
+ 
+ 	// TODO: Remove this mock once actual implementation exists
+@@ -1404,7 +1410,7 @@ 				}
+ 			}
+ 		case MachineStatusUpdatingAgent:
+ 			entry.lifecycleTicks++
+-			if entry.lifecycleTicks >= machineTransitionTicks {
++			if entry.lifecycleTicks >= machineUpdateAgentTicks {
+ 				entry.lifecycleTicks = 0
+ 
+ 				if err := entry.machine.AgentUpdated(ctx); err != nil {
+diff --git a/pkg/state/store_test.go b/pkg/state/store_test.go
+index ef700192b14f8f604df0ba82e4a6b02dda9e3b31..900adc30281d966ed7b8984835164f2de48902db 100644
+--- a/pkg/state/store_test.go
++++ b/pkg/state/store_test.go
+@@ -666,7 +666,7 @@
+ 	s.machines["m1"].agentOutdated = true
+ 	require.NoError(t, s.UpdateAgent(t.Context(), "m1"))
+ 	require.Equal(t, MachineStatusUpdatingAgent, s.Machines()[0].Status)
+-	for range machineTransitionTicks {
++	for range machineUpdateAgentTicks {
+ 		require.NoError(t, s.advance(t.Context()))
+ 	}
+ 	require.Equal(t, MachineStatusRunning, s.Machines()[0].Status)
+
