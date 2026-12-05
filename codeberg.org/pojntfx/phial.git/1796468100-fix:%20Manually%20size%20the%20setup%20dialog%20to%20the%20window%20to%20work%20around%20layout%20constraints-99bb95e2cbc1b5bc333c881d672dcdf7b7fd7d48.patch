@@ -1,0 +1,106 @@
+From 99bb95e2cbc1b5bc333c881d672dcdf7b7fd7d48 Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Sat, 05 Dec 2026 11:55:00 +0100
+Subject: [PATCH] fix: Manually size the setup dialog to the window to work around layout constraints
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/assets/resources/setup-dialog.blp b/assets/resources/setup-dialog.blp
+index 9f55a82c3101b114c3568298f392f966772d8585..5ceeeb17ab3f5591a7d15c17f28580bc48101cb0 100644
+--- a/assets/resources/setup-dialog.blp
++++ b/assets/resources/setup-dialog.blp
+@@ -5,8 +5,8 @@ template $PhialSetupDialog: Adw.Dialog {
+   title: _("Set Up Phial");
+   can-close: false;
+   presentation-mode: auto;
+-  content-width: 520;
+-  content-height: -1;
++  content-width: 600;
++  content-height: 680;
+   follows-content-size: false;
+ 
+   child: Adw.ToolbarView {
+diff --git a/internal/components/main_window.go b/internal/components/main_window.go
+index d0a6bc7f1d382aed6fae2c4debdf7aa23cbed9a2..798ed72f0458455325d64a491b914e7c73759f7b 100644
+--- a/internal/components/main_window.go
++++ b/internal/components/main_window.go
+@@ -32,6 +32,11 @@ 	contentPageNoMachines    = "no-machines"
+ 	contentPageSecrets       = "secrets"
+ 	contentPageGrants        = "grants"
+ 	contentPageMachinePrefix = "/machines"
++
++	setupDialogMaxWidth     = 600
++	setupDialogMaxHeight    = 680
++	setupDialogWidthMargin  = 48
++	setupDialogHeightMargin = 72
+ )
+ 
+ var (
+@@ -72,6 +77,8 @@ 	secretsSearchButton *gtk.ToggleButton
+ 	secretsSearchEntry  *gtk.SearchEntry
+ 
+ 	setupDialog *SetupDialog
++
++	setupDialogSizingConnected bool
+ 
+ 	createMachineDialog *CreateMachineDialog
+ 	createMachineAction *gio.SimpleAction
+@@ -540,6 +547,9 @@ 			if err := window.store.SetupNext(window.ctx); err != nil {
+ 				window.log.Error("Could not continue setup", "err", err)
+ 			}
+ 		}
++
++		window.sizeSetupDialog()
++		window.connectSetupDialogSizing()
+ 
+ 		window.setupDialog.Present(&window.ApplicationWindow.Widget)
+ 		window.setupDialog.machinesFolderButton.GrabFocus()
+@@ -1112,6 +1122,47 @@ 	}
+ 	w.callbacks = append(w.callbacks, &onResponse)
+ 	dialog.ConnectResponse(&onResponse)
+ 	dialog.Present(&w.ApplicationWindow.Widget)
++}
++
++func (w *MainWindow) sizeSetupDialog() {
++	if w.setupDialog == nil {
++		return
++	}
++
++	width := w.ApplicationWindow.GetWidth() - setupDialogWidthMargin
++	if width > setupDialogMaxWidth {
++		width = setupDialogMaxWidth
++	}
++	height := w.ApplicationWindow.GetHeight() - setupDialogHeightMargin
++	if height > setupDialogMaxHeight {
++		height = setupDialogMaxHeight
++	}
++
++	w.setupDialog.SetContentWidth(width)
++	w.setupDialog.SetContentHeight(height)
++}
++
++func (w *MainWindow) connectSetupDialogSizing() {
++	if w.setupDialogSizingConnected {
++		return
++	}
++
++	native := w.ApplicationWindow.Widget.GetNative()
++	if native == nil {
++		return
++	}
++	surface := native.GetSurface()
++	if surface == nil {
++		return
++	}
++
++	onSurfaceSizeChanged := func(gobject.Object, uintptr) {
++		w.sizeSetupDialog()
++	}
++	w.callbacks = append(w.callbacks, &onSurfaceSizeChanged)
++	surface.ConnectNotify(&onSurfaceSizeChanged)
++
++	w.setupDialogSizingConnected = true
+ }
+ 
+ func (w *MainWindow) withCurrentMachine(callback func(state.MachineInfo)) {
+
