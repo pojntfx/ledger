@@ -1,0 +1,351 @@
+From d812b889379765edbf90a6108536a69ecf2b004b Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Sat, 05 Dec 2026 11:05:52 +0100
+Subject: [PATCH] fix: Keep the machine actions reachable on mobile
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/assets/resources/machine-page.blp b/assets/resources/machine-page.blp
+index bc51d800ecc2756312be3e3e54c0bee2296278b5..50ac3d58d7ac9f2345d63d68a1a3c4313accb309 100644
+--- a/assets/resources/machine-page.blp
++++ b/assets/resources/machine-page.blp
+@@ -13,11 +13,29 @@         condition ("max-width: 500sp")
+ 
+         setters {
+           machine_edit_button.visible: false;
++          machine_action_stack.visible: false;
+           machine_menu_button.visible: false;
++          machine_install_button.visible: true;
++          machine_menu_button_narrow.visible: true;
+         }
+       }
+ 
+       Adw.HeaderBar {
++        [start]
++        MenuButton machine_menu_button_narrow {
++          visible: false;
++          icon-name: "view-more-symbolic";
++          tooltip-text: _("Machine Menu");
++          menu-model: machine_menu_narrow;
++          styles [
++            "flat",
++          ]
++
++          accessibility {
++            label: _("Machine Menu");
++          }
++        }
++
+         title-widget: Adw.WindowTitle machine_title {};
+ 
+         [end]
+@@ -150,6 +168,23 @@                 }
+               };
+             };
+           }
++        }
++
++        [end]
++        Button machine_install_button {
++          visible: false;
++          sensitive: false;
++          tooltip-text: _("Install Machine");
++          styles [
++            "suggested-action",
++          ]
++
++          child: Adw.ButtonContent {
++            icon-name: "system-software-install-symbolic";
++            label: _("_Install...");
++            use-underline: true;
++            can-shrink: true;
++          };
+         }
+ 
+         [end]
+@@ -389,3 +424,49 @@       action: "win.openStorageLocation";
+     }
+   }
+ }
++
++menu machine_menu_narrow {
++  section {
++    item {
++      label: _("_Edit Machine...");
++      action: "win.editMachine";
++    }
++
++    item {
++      label: _("_Start");
++      action: "win.startMachine";
++    }
++
++    item {
++      label: _("_Stop...");
++      action: "win.stopMachine";
++    }
++
++    item {
++      label: _("_Restart...");
++      action: "win.restartMachine";
++    }
++
++    item {
++      label: _("Re_provision...");
++      action: "win.reprovisionMachine";
++    }
++
++    item {
++      label: _("_Delete...");
++      action: "win.deleteMachine";
++    }
++  }
++
++  section {
++    item {
++      label: _("_Open Logs");
++      action: "win.machineLogs";
++    }
++
++    item {
++      label: _("Open _Storage Location");
++      action: "win.openStorageLocation";
++    }
++  }
++}
+diff --git a/internal/components/machine_page.go b/internal/components/machine_page.go
+index a94178a9be9daad32ba99ac6c4701c0b324a2463..e7942a6e57dcdaf8addae7fb69d303f627ddba3f 100644
+--- a/internal/components/machine_page.go
++++ b/internal/components/machine_page.go
+@@ -117,27 +117,29 @@ 	machineName    string
+ 	actions        MachinePageActions
+ 	info           state.MachineInfo
+ 
+-	machineTitle        *adw.WindowTitle
+-	machineActionStack  *gtk.Stack
+-	machineEditButton   *gtk.Button
+-	agentBanner         *adw.Banner
+-	overviewStateRow    *adw.ActionRow
+-	noUsageRow          *adw.ActionRow
+-	usageCPURow         *adw.ActionRow
+-	usageMemoryRow      *adw.ActionRow
+-	usageDiskRow        *adw.ActionRow
+-	usageNetworkRow     *adw.ActionRow
+-	usageGraphicsRow    *adw.ActionRow
+-	installButton       *gtk.Button
+-	startButton         *gtk.Button
+-	stopButton          *gtk.Button
+-	busyButton          *gtk.Button
+-	busyButtonLabel     *gtk.Label
+-	cancelInstallButton *gtk.Button
+-	busyIndicator       *gtk.Button
+-	busyIndicatorLabel  *gtk.Label
+-	installGroup        *adw.PreferencesGroup
+-	installStepModel    *gio.ListStore
++	machineTitle         *adw.WindowTitle
++	machineActionStack   *gtk.Stack
++	machineEditButton    *gtk.Button
++	machineMenuButton    *gtk.MenuButton
++	machineInstallButton *gtk.Button
++	agentBanner          *adw.Banner
++	overviewStateRow     *adw.ActionRow
++	noUsageRow           *adw.ActionRow
++	usageCPURow          *adw.ActionRow
++	usageMemoryRow       *adw.ActionRow
++	usageDiskRow         *adw.ActionRow
++	usageNetworkRow      *adw.ActionRow
++	usageGraphicsRow     *adw.ActionRow
++	installButton        *gtk.Button
++	startButton          *gtk.Button
++	stopButton           *gtk.Button
++	busyButton           *gtk.Button
++	busyButtonLabel      *gtk.Label
++	cancelInstallButton  *gtk.Button
++	busyIndicator        *gtk.Button
++	busyIndicatorLabel   *gtk.Label
++	installGroup         *adw.PreferencesGroup
++	installStepModel     *gio.ListStore
+ 
+ 	guestApplicationsRow *adw.ActionRow
+ 	remoteDesktopRow     *adw.ActionRow
+@@ -172,6 +174,7 @@ 		}
+ 	}
+ 	page.callbacks = append(page.callbacks, &onInstall)
+ 	page.installButton.ConnectClicked(&onInstall)
++	page.machineInstallButton.ConnectClicked(&onInstall)
+ 
+ 	onCancelInstall := func(gtk.Button) {
+ 		if page.actions.OnCancelInstall != nil {
+@@ -270,9 +273,9 @@
+ 	if p.actions.GrantCount != nil {
+ 		count := p.actions.GrantCount(p.machineName)
+ 		if count == 1 {
+-			p.viewGrantsRow.SetTitle(L("1 Active Grant"))
++			p.viewGrantsRow.SetTitle(L("1 Active Gran_ts"))
+ 		} else {
+-			p.viewGrantsRow.SetTitle(fmt.Sprintf(L("%d Active Grants"), count))
++			p.viewGrantsRow.SetTitle(fmt.Sprintf(L("%d Active Gran_ts"), count))
+ 		}
+ 	}
+ 
+@@ -282,10 +285,12 @@
+ 	installable := info.Status == state.MachineStatusNotInstalled || info.Status == state.MachineStatusInstallFailed
+ 	p.installButton.SetSensitive(installable)
+ 	p.startButton.SetSensitive(info.Status == state.MachineStatusStopped)
+-	p.stopButton.SetSensitive(info.Status == state.MachineStatusRunning && info.Ready)
++	p.stopButton.SetSensitive(info.Status == state.MachineStatusRunning)
+ 	p.busyButton.SetSensitive(info.Status == state.MachineStatusStarting || info.Status == state.MachineStatusRestarting || info.Status == state.MachineStatusRunning && !info.Ready)
+ 	p.cancelInstallButton.SetSensitive(info.Status == state.MachineStatusInstalling)
+ 	p.machineEditButton.SetSensitive(machineConfigurationEditable(info.Status))
++	p.machineMenuButton.SetSensitive(true)
++	p.machineInstallButton.SetSensitive(installable)
+ 
+ 	switch {
+ 	case info.AgentOutdated && info.Status == state.MachineStatusRunning && info.Ready:
+@@ -920,6 +925,8 @@ 		typeClass.SetTemplateFromResource(resources.ResourceMachinePageUIPath)
+ 		typeClass.BindTemplateChildFull("machine_title", false, 0)
+ 		typeClass.BindTemplateChildFull("machine_action_stack", false, 0)
+ 		typeClass.BindTemplateChildFull("machine_edit_button", false, 0)
++		typeClass.BindTemplateChildFull("machine_menu_button", false, 0)
++		typeClass.BindTemplateChildFull("machine_install_button", false, 0)
+ 		typeClass.BindTemplateChildFull("agent_banner", false, 0)
+ 		typeClass.BindTemplateChildFull("overview_state_row", false, 0)
+ 		typeClass.BindTemplateChildFull("no_usage_row", false, 0)
+@@ -961,6 +968,8 @@ 			var (
+ 				machineTitle         adw.WindowTitle
+ 				machineActionStack   gtk.Stack
+ 				machineEditButton    gtk.Button
++				machineMenuButton    gtk.MenuButton
++				machineInstallButton gtk.Button
+ 				agentBanner          adw.Banner
+ 				overviewStateRow     adw.ActionRow
+ 				noUsageRow           adw.ActionRow
+@@ -1000,6 +1009,14 @@ 			parent.Widget.GetTemplateChild(
+ 				gTypeMachinePage,
+ 				"machine_edit_button",
+ 			).Cast(&machineEditButton)
++			parent.Widget.GetTemplateChild(
++				gTypeMachinePage,
++				"machine_menu_button",
++			).Cast(&machineMenuButton)
++			parent.Widget.GetTemplateChild(
++				gTypeMachinePage,
++				"machine_install_button",
++			).Cast(&machineInstallButton)
+ 			parent.Widget.GetTemplateChild(
+ 				gTypeMachinePage,
+ 				"agent_banner",
+@@ -1104,26 +1121,28 @@
+ 			p := &MachinePage{
+ 				NavigationPage: parent,
+ 
+-				machineTitle:        &machineTitle,
+-				machineActionStack:  &machineActionStack,
+-				machineEditButton:   &machineEditButton,
+-				agentBanner:         &agentBanner,
+-				overviewStateRow:    &overviewStateRow,
+-				noUsageRow:          &noUsageRow,
+-				usageCPURow:         &usageCPURow,
+-				usageMemoryRow:      &usageMemoryRow,
+-				usageDiskRow:        &usageDiskRow,
+-				usageNetworkRow:     &usageNetworkRow,
+-				usageGraphicsRow:    &usageGraphicsRow,
+-				installButton:       &installButton,
+-				startButton:         &startButton,
+-				stopButton:          &stopButton,
+-				busyButton:          &busyButton,
+-				busyButtonLabel:     &busyButtonLabel,
+-				cancelInstallButton: &cancelInstallButton,
+-				busyIndicator:       &busyIndicator,
+-				busyIndicatorLabel:  &busyIndicatorLabel,
+-				installGroup:        &installGroup,
++				machineTitle:         &machineTitle,
++				machineActionStack:   &machineActionStack,
++				machineEditButton:    &machineEditButton,
++				machineMenuButton:    &machineMenuButton,
++				machineInstallButton: &machineInstallButton,
++				agentBanner:          &agentBanner,
++				overviewStateRow:     &overviewStateRow,
++				noUsageRow:           &noUsageRow,
++				usageCPURow:          &usageCPURow,
++				usageMemoryRow:       &usageMemoryRow,
++				usageDiskRow:         &usageDiskRow,
++				usageNetworkRow:      &usageNetworkRow,
++				usageGraphicsRow:     &usageGraphicsRow,
++				installButton:        &installButton,
++				startButton:          &startButton,
++				stopButton:           &stopButton,
++				busyButton:           &busyButton,
++				busyButtonLabel:      &busyButtonLabel,
++				cancelInstallButton:  &cancelInstallButton,
++				busyIndicator:        &busyIndicator,
++				busyIndicatorLabel:   &busyIndicatorLabel,
++				installGroup:         &installGroup,
+ 
+ 				guestApplicationsRow: &guestApplicationsRow,
+ 				remoteDesktopRow:     &remoteDesktopRow,
+diff --git a/internal/components/main_window.go b/internal/components/main_window.go
+index a9a58b12f81fd14948bba1e80f67dc9b9381aa6f..d0a6bc7f1d382aed6fae2c4debdf7aa23cbed9a2 100644
+--- a/internal/components/main_window.go
++++ b/internal/components/main_window.go
+@@ -85,6 +85,8 @@ 	remoteDesktopAction       *gio.SimpleAction
+ 	serialConsoleAction       *gio.SimpleAction
+ 	sshAction                 *gio.SimpleAction
+ 	openStorageLocationAction *gio.SimpleAction
++	startMachineAction        *gio.SimpleAction
++	stopMachineAction         *gio.SimpleAction
+ 	restartMachineAction      *gio.SimpleAction
+ 	reprovisionMachineAction  *gio.SimpleAction
+ 	deleteMachineAction       *gio.SimpleAction
+@@ -357,6 +359,32 @@ 	openStorageLocationAction.ConnectActivate(&onOpenStorageLocation)
+ 	openStorageLocationAction.SetEnabled(false)
+ 	window.openStorageLocationAction = openStorageLocationAction
+ 	window.AddAction(openStorageLocationAction)
++
++	startMachineAction := gio.NewSimpleAction("startMachine", nil)
++	onStartMachine := func(gio.SimpleAction, uintptr) {
++		window.withCurrentMachine(func(info state.MachineInfo) {
++			if err := window.store.Start(window.ctx, info.Name); err != nil {
++				window.log.Error("Could not start machine", "err", err)
++			}
++		})
++	}
++	window.callbacks = append(window.callbacks, &onStartMachine)
++	startMachineAction.ConnectActivate(&onStartMachine)
++	startMachineAction.SetEnabled(false)
++	window.startMachineAction = startMachineAction
++	window.AddAction(startMachineAction)
++
++	stopMachineAction := gio.NewSimpleAction("stopMachine", nil)
++	onStopMachine := func(gio.SimpleAction, uintptr) {
++		window.withCurrentMachine(func(info state.MachineInfo) {
++			window.confirmStop(info.Name)
++		})
++	}
++	window.callbacks = append(window.callbacks, &onStopMachine)
++	stopMachineAction.ConnectActivate(&onStopMachine)
++	stopMachineAction.SetEnabled(false)
++	window.stopMachineAction = stopMachineAction
++	window.AddAction(stopMachineAction)
+ 
+ 	restartMachineAction := gio.NewSimpleAction("restartMachine", nil)
+ 	onRestartMachine := func(gio.SimpleAction, uintptr) {
+@@ -1107,6 +1135,8 @@ func (w *MainWindow) refreshMachineActions() {
+ 	for _, action := range []*gio.SimpleAction{
+ 		w.machineLogsAction,
+ 		w.editMachineAction,
++		w.startMachineAction,
++		w.stopMachineAction,
+ 		w.restartMachineAction,
+ 		w.reprovisionMachineAction,
+ 		w.deleteMachineAction,
+@@ -1129,6 +1159,8 @@ 	}
+ 
+ 	w.machineLogsAction.SetEnabled(info.Status != state.MachineStatusNotInstalled)
+ 	w.editMachineAction.SetEnabled(machineConfigurationEditable(info.Status))
++	w.startMachineAction.SetEnabled(info.Status == state.MachineStatusStopped)
++	w.stopMachineAction.SetEnabled(info.Status == state.MachineStatusRunning)
+ 	w.restartMachineAction.SetEnabled(info.Status == state.MachineStatusRunning)
+ 	w.reprovisionMachineAction.SetEnabled(info.Status == state.MachineStatusStopped || info.Status == state.MachineStatusRunning)
+ 	w.deleteMachineAction.SetEnabled(machineConfigurationEditable(info.Status))
+
