@@ -1,0 +1,193 @@
+From 4eff3ec22b6b731014730dac7f2720f43ae93cbe Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Sat, 05 Dec 2026 13:23:03 +0100
+Subject: [PATCH] fix: Show duplicate shared folder mounts inline
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/assets/resources/share-folder-dialog.blp b/assets/resources/share-folder-dialog.blp
+index 44f41ee4abb396353706e423249a2bfe98161b33..730dee6490870dd1429b0f008aa5d219fbd85db9 100644
+--- a/assets/resources/share-folder-dialog.blp
++++ b/assets/resources/share-folder-dialog.blp
+@@ -58,6 +58,19 @@           title: _("_Mount Point in the Machine");
+           use-underline: true;
+           show-apply-button: false;
+           activates-default: true;
++
++          [suffix]
++          MenuButton mount_error_button {
++            visible: false;
++            icon-name: "dialog-warning-symbolic";
++            tooltip-text: _("Show Error");
++            valign: center;
++            popover: mount_error_popover;
++            styles [
++              "flat",
++              "circular",
++            ]
++          }
+         }
+ 
+         Adw.SwitchRow read_only_row {
+@@ -67,3 +80,14 @@       }
+     };
+   };
+ }
++
++Popover mount_error_popover {
++  Label mount_error_label {
++    label: _("A shared folder already uses this mount point");
++    wrap: true;
++    max-width-chars: 40;
++    xalign: 0;
++    selectable: true;
++    accessible-role: alert;
++  }
++}
+diff --git a/internal/components/share_folder_dialog.go b/internal/components/share_folder_dialog.go
+index 4165bff6da7b3f9cd031ef097910559dcdf198f1..5382a35b3734091290a0f3b9702f4ab8e70c111f 100644
+--- a/internal/components/share_folder_dialog.go
++++ b/internal/components/share_folder_dialog.go
+@@ -2,6 +2,7 @@ package components
+ 
+ import (
+ 	"context"
++	"errors"
+ 	"log/slog"
+ 	"runtime"
+ 	"strings"
+@@ -33,6 +34,8 @@ 	title              *adw.WindowTitle
+ 	hostFolderRow      *adw.ActionRow
+ 	chooseFolderButton *gtk.Button
+ 	mountRow           *adw.EntryRow
++	mountErrorButton   *gtk.MenuButton
++	mountErrorLabel    *gtk.Label
+ 	readOnlyRow        *adw.SwitchRow
+ 	shareButton        *gtk.Button
+ 
+@@ -77,6 +80,13 @@ 			Mount:    dialog.mountRow.GetText(),
+ 			ReadOnly: dialog.readOnlyRow.GetActive(),
+ 		}
+ 		if err := dialog.store.AddShare(dialog.ctx, dialog.machineName, share); err != nil {
++			if errors.Is(err, state.ErrCouldNotAddShare) {
++				dialog.mountRow.AddCssClass("error")
++				dialog.mountErrorButton.SetVisible(true)
++
++				return
++			}
++
+ 			dialog.reportError(L("Could not share folder"), err)
+ 
+ 			return
+@@ -106,6 +116,9 @@ 	d.chooseFolderButton.GrabFocus()
+ }
+ 
+ func (d *ShareFolderDialog) validate() {
++	d.mountRow.RemoveCssClass("error")
++	d.mountErrorButton.SetVisible(false)
++
+ 	d.shareButton.SetSensitive(strings.TrimSpace(d.hostPath) != "" && strings.TrimSpace(d.mountRow.GetText()) != "")
+ }
+ 
+@@ -128,6 +141,8 @@ 		typeClass.BindTemplateChildFull("share_folder_title", false, 0)
+ 		typeClass.BindTemplateChildFull("host_folder_row", false, 0)
+ 		typeClass.BindTemplateChildFull("choose_folder_button", false, 0)
+ 		typeClass.BindTemplateChildFull("mount_row", false, 0)
++		typeClass.BindTemplateChildFull("mount_error_button", false, 0)
++		typeClass.BindTemplateChildFull("mount_error_label", false, 0)
+ 		typeClass.BindTemplateChildFull("read_only_row", false, 0)
+ 		typeClass.BindTemplateChildFull("share_button", false, 0)
+ 
+@@ -145,6 +160,8 @@ 				title              adw.WindowTitle
+ 				hostFolderRow      adw.ActionRow
+ 				chooseFolderButton gtk.Button
+ 				mountRow           adw.EntryRow
++				mountErrorButton   gtk.MenuButton
++				mountErrorLabel    gtk.Label
+ 				readOnlyRow        adw.SwitchRow
+ 				shareButton        gtk.Button
+ 			)
+@@ -156,6 +173,8 @@ 				{name: "share_folder_title", target: &title},
+ 				{name: "host_folder_row", target: &hostFolderRow},
+ 				{name: "choose_folder_button", target: &chooseFolderButton},
+ 				{name: "mount_row", target: &mountRow},
++				{name: "mount_error_button", target: &mountErrorButton},
++				{name: "mount_error_label", target: &mountErrorLabel},
+ 				{name: "read_only_row", target: &readOnlyRow},
+ 				{name: "share_button", target: &shareButton},
+ 			}
+@@ -169,6 +188,8 @@ 				title:              &title,
+ 				hostFolderRow:      &hostFolderRow,
+ 				chooseFolderButton: &chooseFolderButton,
+ 				mountRow:           &mountRow,
++				mountErrorButton:   &mountErrorButton,
++				mountErrorLabel:    &mountErrorLabel,
+ 				readOnlyRow:        &readOnlyRow,
+ 				shareButton:        &shareButton,
+ 				callbacks:          []interface{}{},
+diff --git a/po/phial.pot b/po/phial.pot
+index d946e84eb2036d905d50cf326adcb236c566929c..52266a24a6adfb8fd60784895bdc6aad4385198b 100644
+--- a/po/phial.pot
++++ b/po/phial.pot
+@@ -150,6 +150,7 @@ #: ../assets/resources/add-token-dialog.blp:99
+ #: ../assets/resources/machine-settings-dialog.blp:51
+ #: ../assets/resources/machine-settings-dialog.blp:104
+ #: ../assets/resources/machine-settings-dialog.blp:139
++#: ../assets/resources/share-folder-dialog.blp:66
+ #: ../assets/resources/create-machine-dialog.blp:50
+ #: ../assets/resources/create-machine-dialog.blp:86
+ #: ../assets/resources/create-machine-dialog.blp:122
+@@ -377,8 +378,8 @@ msgstr ""
+ 
+ #: ../assets/resources/share-folder-dialog.blp:5
+ #: ../assets/resources/share-folder-dialog.blp:24
+-#: ../internal/components/share_folder_dialog.go:96
+-#: ../internal/components/share_folder_dialog.go:97
++#: ../internal/components/share_folder_dialog.go:106
++#: ../internal/components/share_folder_dialog.go:107
+ msgid "Share a Folder"
+ msgstr ""
+ 
+@@ -391,7 +392,7 @@ msgid "Host Folder"
+ msgstr ""
+ 
+ #: ../assets/resources/share-folder-dialog.blp:42
+-#: ../internal/components/share_folder_dialog.go:99
++#: ../internal/components/share_folder_dialog.go:109
+ msgid "No Folder Selected"
+ msgstr ""
+ 
+@@ -399,8 +400,12 @@ #: ../assets/resources/share-folder-dialog.blp:57
+ msgid "_Mount Point in the Machine"
+ msgstr ""
+ 
+-#: ../assets/resources/share-folder-dialog.blp:64
++#: ../assets/resources/share-folder-dialog.blp:77
+ msgid "Read-Only Access"
++msgstr ""
++
++#: ../assets/resources/share-folder-dialog.blp:86
++msgid "A shared folder already uses this mount point"
+ msgstr ""
+ 
+ #: ../assets/resources/ssh-dialog.blp:5 ../assets/resources/ssh-dialog.blp:15
+@@ -1063,15 +1068,15 @@ #: ../internal/components/serial_console_dialog.go:69
+ msgid "Socket path copied"
+ msgstr ""
+ 
+-#: ../internal/components/share_folder_dialog.go:57
++#: ../internal/components/share_folder_dialog.go:60
+ msgid "Choose the Host Folder"
+ msgstr ""
+ 
+-#: ../internal/components/share_folder_dialog.go:80
++#: ../internal/components/share_folder_dialog.go:90
+ msgid "Could not share folder"
+ msgstr ""
+ 
+-#: ../internal/components/share_folder_dialog.go:84
++#: ../internal/components/share_folder_dialog.go:94
+ msgid "Folder shared"
+ msgstr ""
+ 
+
