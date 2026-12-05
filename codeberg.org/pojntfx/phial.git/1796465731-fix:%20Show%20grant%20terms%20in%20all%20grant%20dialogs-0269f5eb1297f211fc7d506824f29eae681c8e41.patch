@@ -1,0 +1,106 @@
+From 0269f5eb1297f211fc7d506824f29eae681c8e41 Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Sat, 05 Dec 2026 11:15:31 +0100
+Subject: [PATCH] fix: Show grant terms in all grant dialogs
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/internal/components/grant_dialog.go b/internal/components/grant_dialog.go
+index 7198d35bfc13c60915a3483282a5db6498797a96..c5c90257e0f986e1fe60703bcc46f3b831bf8795 100644
+--- a/internal/components/grant_dialog.go
++++ b/internal/components/grant_dialog.go
+@@ -438,7 +438,7 @@
+ func (w *GrantDialog) confirmDelete(grant state.GrantSnapshot) {
+ 	dialog := adw.NewAlertDialog(
+ 		L("Delete Grant?"),
+-		fmt.Sprintf(L("This deletes the grant for %v."), grant.Target.Name),
++		fmt.Sprintf(L("This deletes the grant for %v. Terms: %v."), grant.Target.Name, grantTerms(grant)),
+ 	)
+ 	dialog.AddResponse("cancel", L("_Cancel"))
+ 	dialog.AddResponse("delete", L("_Delete"))
+@@ -530,8 +530,11 @@ 	w.succeed()
+ }
+ 
+ func (w *GrantDialog) confirmRequest(requestID string, target state.GrantTarget, maxUses int, expiresAt time.Time, restorable bool) {
+-	reasons := []string{
+-		fmt.Sprintf(L("This grants access to %v for %v"), target.Name, target.Machine),
++	reasons := []string{}
++	if target.Machine == "" {
++		reasons = append(reasons, fmt.Sprintf(L("This grants access to %v. Terms: %v"), target.Name, requestTermsText(maxUses, expiresAt, restorable)))
++	} else {
++		reasons = append(reasons, fmt.Sprintf(L("This grants access to %v for %v. Terms: %v"), target.Name, target.Machine, requestTermsText(maxUses, expiresAt, restorable)))
+ 	}
+ 	if maxUses == 0 {
+ 		reasons = append(reasons, L("This access has no use limit"))
+@@ -578,7 +581,10 @@ 	dialog.Present(&w.Widget)
+ }
+ 
+ func (w *GrantDialog) confirmRevoke(grant state.GrantSnapshot) {
+-	body := fmt.Sprintf(L("This revokes access to %v for %v."), grant.Target.Name, grant.Target.Machine)
++	body := fmt.Sprintf(L("This revokes access to %v for %v. Terms: %v."), grant.Target.Name, grant.Target.Machine, grantTerms(grant))
++	if grant.Target.Machine == "" {
++		body = fmt.Sprintf(L("This revokes access to %v. Terms: %v."), grant.Target.Name, grantTerms(grant))
++	}
+ 	if grant.Persistent {
+ 		body += L(" The grant can be restored later.")
+ 	} else {
+diff --git a/internal/components/grants.go b/internal/components/grants.go
+index 9ec5ac9607114e853b8a85bcadd7f282e1fabe6e..f643bfbe1c159f100b56eccf793292030b1d0f08 100644
+--- a/internal/components/grants.go
++++ b/internal/components/grants.go
+@@ -289,7 +289,10 @@ 	return button
+ }
+ 
+ func (w *MainWindow) confirmRevokeGrant(grant state.GrantSnapshot) {
+-	body := fmt.Sprintf(L("This revokes access to %v for %v."), grant.Target.Name, grant.Target.Machine)
++	body := fmt.Sprintf(L("This revokes access to %v for %v. Terms: %v."), grant.Target.Name, grant.Target.Machine, grantTerms(grant))
++	if grant.Target.Machine == "" {
++		body = fmt.Sprintf(L("This revokes access to %v. Terms: %v."), grant.Target.Name, grantTerms(grant))
++	}
+ 	if grant.Persistent {
+ 		body += L(" The grant can be restored later.")
+ 	} else {
+@@ -324,7 +327,7 @@
+ func (w *MainWindow) confirmDeleteGrant(grant state.GrantSnapshot) {
+ 	dialog := adw.NewAlertDialog(
+ 		L("Delete Grant?"),
+-		fmt.Sprintf(L("This deletes the grant for %v."), grant.Target.Name),
++		fmt.Sprintf(L("This deletes the grant for %v. Terms: %v."), grant.Target.Name, grantTerms(grant)),
+ 	)
+ 	dialog.AddResponse("cancel", L("_Cancel"))
+ 	dialog.AddResponse("delete", L("_Delete"))
+@@ -601,9 +604,9 @@ 	dialog.Present(&w.ApplicationWindow.Widget)
+ }
+ 
+ func (w *MainWindow) confirmDenyRequest(request state.RequestSnapshot) {
+-	body := fmt.Sprintf(L("This denies access to %v for %v."), grantTargetTitle(request.ID, request.Target), request.Target.Machine)
++	body := fmt.Sprintf(L("This denies access to %v for %v. Terms: %v."), grantTargetTitle(request.ID, request.Target), request.Target.Machine, requestTerms(request))
+ 	if request.Target.Machine == "" {
+-		body = fmt.Sprintf(L("This denies access to %v."), grantTargetTitle(request.ID, request.Target))
++		body = fmt.Sprintf(L("This denies access to %v. Terms: %v."), grantTargetTitle(request.ID, request.Target), requestTerms(request))
+ 	}
+ 
+ 	dialog := adw.NewAlertDialog(L("Deny Request?"), body)
+@@ -642,13 +645,17 @@
+ 	return strings.Join(parts, ", ")
+ }
+ 
+-func requestTerms(request state.RequestSnapshot) string {
++func requestTermsText(maxUses int, expiresAt time.Time, persistent bool) string {
+ 	uses := L("unlimited uses")
+-	if request.MaxUses != 0 {
+-		uses = fmt.Sprintf(L("%d uses"), request.MaxUses)
++	if maxUses != 0 {
++		uses = fmt.Sprintf(L("%d uses"), maxUses)
+ 	}
+ 
+-	return formatTerms(uses, request.ExpiresAt, request.Persistent)
++	return formatTerms(uses, expiresAt, persistent)
++}
++
++func requestTerms(request state.RequestSnapshot) string {
++	return requestTermsText(request.MaxUses, request.ExpiresAt, request.Persistent)
+ }
+ 
+ func requestStatusText(status state.RequestStatus) string {
+
