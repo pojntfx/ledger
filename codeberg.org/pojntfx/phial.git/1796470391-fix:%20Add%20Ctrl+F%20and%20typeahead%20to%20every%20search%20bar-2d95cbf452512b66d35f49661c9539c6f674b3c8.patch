@@ -1,0 +1,946 @@
+From 2d95cbf452512b66d35f49661c9539c6f674b3c8 Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Sat, 05 Dec 2026 12:33:11 +0100
+Subject: [PATCH] fix: Add Ctrl+F and typeahead to every search bar
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/assets/resources/shortcuts-dialog.blp b/assets/resources/shortcuts-dialog.blp
+index 2d90f7ab11b533c9b9f12d1c3c920136708e3755..bb7b611847e41fd421e4dace707e6d081534a931 100644
+--- a/assets/resources/shortcuts-dialog.blp
++++ b/assets/resources/shortcuts-dialog.blp
+@@ -21,6 +21,11 @@       action-name: "app.openPreferences";
+     }
+ 
+     Adw.ShortcutsItem {
++      title: _("Search");
++      accelerator: "<Primary>f";
++    }
++
++    Adw.ShortcutsItem {
+       title: _("Close window");
+       action-name: "win.closeWindow";
+     }
+diff --git a/assets/resources/window.blp b/assets/resources/window.blp
+index a09974a0ac1572c4720523f1253f113b2dcdcb29..a179471a10d387df5f7f06252ac4788acb747246 100644
+--- a/assets/resources/window.blp
++++ b/assets/resources/window.blp
+@@ -223,7 +223,7 @@                   }
+ 
+                   [top]
+                   SearchBar secrets_search_bar {
+-                    key-capture-widget: template;
++                    key-capture-widget: secrets_toolbarview;
+ 
+                     SearchEntry secrets_search_entry {
+                       placeholder-text: _("Search secrets");
+@@ -305,7 +305,7 @@                   }
+ 
+                   [top]
+                   SearchBar grants_search_bar {
+-                    key-capture-widget: template;
++                    key-capture-widget: grants_toolbarview;
+ 
+                     SearchEntry grants_search_entry {
+                       placeholder-text: _("Search grants");
+diff --git a/internal/components/grant_dialog.go b/internal/components/grant_dialog.go
+index c5c90257e0f986e1fe60703bcc46f3b831bf8795..33d06ce1017d1477db092f932e693172d85af3a5 100644
+--- a/internal/components/grant_dialog.go
++++ b/internal/components/grant_dialog.go
+@@ -101,6 +101,7 @@ 	onKeyPressed := func(_ gtk.EventControllerKey, keyval uint32, _ uint32, state gdk.ModifierType) bool {
+ 		if int32(keyval) == gdk.KEY_Escape {
+ 			if dialog.searchButton.GetActive() {
+ 				dialog.searchButton.SetActive(false)
++				dialog.searchButton.GrabFocus()
+ 			} else {
+ 				dialog.Close()
+ 			}
+diff --git a/internal/components/grants.go b/internal/components/grants.go
+index f643bfbe1c159f100b56eccf793292030b1d0f08..12956617188da923b54cab1d437af0e873d23bbf 100644
+--- a/internal/components/grants.go
++++ b/internal/components/grants.go
+@@ -61,7 +61,7 @@ 	var active, restorable []state.GrantSnapshot
+ 	for _, grant := range w.store.Grants() {
+ 		switch grant.Status {
+ 		case state.GrantStatusActive:
+-			if grantSearchMatches(query, grant.Target, grant.Status) {
++			if grantSearchMatches(query, grant.Target, grant.Status) || strings.Contains(strings.ToLower(grant.ID), query) {
+ 				active = append(active, grant)
+ 			}
+ 		case state.GrantStatusRevoked:
+diff --git a/internal/components/guest_applications_dialog.go b/internal/components/guest_applications_dialog.go
+index 60dcffbd226de8ff805dbc036a0eeea7b76f1c71..ed48aacf6229d87590e4cbbaeef745f694711885 100644
+--- a/internal/components/guest_applications_dialog.go
++++ b/internal/components/guest_applications_dialog.go
+@@ -119,6 +119,7 @@ 	onKeyPressed := func(_ gtk.EventControllerKey, keyval uint32, _ uint32, modifier gdk.ModifierType) bool {
+ 		if int32(keyval) == gdk.KEY_Escape {
+ 			if dialog.searchButton.GetActive() {
+ 				dialog.searchButton.SetActive(false)
++				dialog.searchButton.GrabFocus()
+ 			} else {
+ 				dialog.Close()
+ 			}
+diff --git a/internal/components/history_dialog.go b/internal/components/history_dialog.go
+index 4cb6fbb463c1aa4c6742106cad22fb80ec1040a2..2fd4a341461612cd1b52383f2cd370e9dbb3fb99 100644
+--- a/internal/components/history_dialog.go
++++ b/internal/components/history_dialog.go
+@@ -7,6 +7,7 @@ 	"unsafe"
+ 
+ 	"codeberg.org/pojntfx/phial/assets/resources"
+ 	"codeberg.org/puregotk/puregotk/v4/adw"
++	"codeberg.org/puregotk/puregotk/v4/gdk"
+ 	"codeberg.org/puregotk/puregotk/v4/glib"
+ 	"codeberg.org/puregotk/puregotk/v4/gobject"
+ 	"codeberg.org/puregotk/puregotk/v4/gtk"
+@@ -46,6 +47,31 @@ 		window.populateHistory()
+ 	}
+ 	dialog.callbacks = append(dialog.callbacks, &onSearchChanged)
+ 	dialog.searchEntry.ConnectSearchChanged(&onSearchChanged)
++
++	keyController := gtk.NewEventControllerKey()
++	keyController.SetPropagationPhase(gtk.PhaseCaptureValue)
++	onKeyPressed := func(_ gtk.EventControllerKey, keyval uint32, _ uint32, state gdk.ModifierType) bool {
++		if int32(keyval) == gdk.KEY_Escape && dialog.searchButton.GetActive() {
++			dialog.searchButton.SetActive(false)
++			dialog.searchButton.GrabFocus()
++
++			return true
++		}
++
++		if int32(keyval) == gdk.KEY_f && state&gdk.ControlMaskValue != 0 {
++			dialog.searchButton.SetActive(!dialog.searchButton.GetActive())
++			if dialog.searchButton.GetActive() {
++				dialog.searchEntry.GrabFocus()
++			}
++
++			return true
++		}
++
++		return false
++	}
++	dialog.callbacks = append(dialog.callbacks, &onKeyPressed)
++	keyController.ConnectKeyPressed(&onKeyPressed)
++	dialog.Widget.AddController(&keyController.EventController)
+ 
+ 	onExport := func(gtk.Button) {
+ 		window.exportHistory()
+diff --git a/internal/components/main_window.go b/internal/components/main_window.go
+index bf164b97793ccdea424926ebbb67374a71960072..61cc049e8ae323e4b3a91588dc1476e49701a937 100644
+--- a/internal/components/main_window.go
++++ b/internal/components/main_window.go
+@@ -171,6 +171,8 @@
+ 		if window.splitView.GetCollapsed() {
+ 			window.splitView.SetShowContent(true)
+ 		}
++
++		window.focusPageSearch(tag)
+ 	}
+ 	window.callbacks = append(window.callbacks, &onSidebarActivated)
+ 	window.sidebar.ConnectActivated(&onSidebarActivated)
+@@ -242,6 +244,7 @@ 	searchSecretsAction.ConnectActivate(&onSearchSecrets)
+ 	searchSecretsAction.SetEnabled(false)
+ 	window.searchSecretsAction = searchSecretsAction
+ 	window.AddAction(searchSecretsAction)
++	window.app.SetAccelsForAction("win.searchSecrets", []string{`<Primary>f`})
+ 
+ 	viewGrantsAction := gio.NewSimpleAction("viewGrants", nil)
+ 	onViewGrants := func(gio.SimpleAction, uintptr) {
+@@ -267,10 +270,12 @@ 	searchGrantsAction.ConnectActivate(&onSearchGrants)
+ 	searchGrantsAction.SetEnabled(false)
+ 	window.searchGrantsAction = searchGrantsAction
+ 	window.AddAction(searchGrantsAction)
++	window.app.SetAccelsForAction("win.searchGrants", []string{`<Primary>f`})
+ 
+ 	viewRequestsAction := gio.NewSimpleAction("viewRequests", nil)
+ 	onViewRequests := func(gio.SimpleAction, uintptr) {
+ 		window.requestsDialog.Present(&window.ApplicationWindow.Widget)
++		window.requestsDialog.searchButton.GrabFocus()
+ 	}
+ 	window.callbacks = append(window.callbacks, &onViewRequests)
+ 	viewRequestsAction.ConnectActivate(&onViewRequests)
+@@ -583,6 +588,23 @@
+ 	escapeController := gtk.NewEventControllerKey()
+ 	escapeController.SetPropagationPhase(gtk.PhaseCaptureValue)
+ 	onEscape := func(_ gtk.EventControllerKey, keyval uint32, _ uint32, _ gdk.ModifierType) bool {
++		if int32(keyval) == gdk.KEY_Escape {
++			var searchButton *gtk.ToggleButton
++			switch window.currentPage {
++			case contentPageSecrets:
++				searchButton = window.secretsSearchButton
++			case contentPageGrants:
++				searchButton = window.grantsSearchButton
++			}
++
++			if searchButton != nil && searchButton.GetActive() {
++				searchButton.SetActive(false)
++				searchButton.GrabFocus()
++
++				return true
++			}
++		}
++
+ 		if int32(keyval) == gdk.KEY_Escape && window.currentPage == contentPageGrants && window.grantsBackPage != "" {
+ 			window.navigateBack()
+ 
+@@ -993,6 +1015,17 @@ 	w.refresh()
+ 	if w.splitView.GetCollapsed() {
+ 		w.splitView.SetShowContent(true)
+ 	}
++
++	w.focusPageSearch(tag)
++}
++
++func (w *MainWindow) focusPageSearch(tag string) {
++	switch tag {
++	case contentPageSecrets:
++		w.secretsSearchButton.GrabFocus()
++	case contentPageGrants:
++		w.grantsSearchButton.GrabFocus()
++	}
+ }
+ 
+ func (w *MainWindow) openGrants(filter string) {
+@@ -1018,6 +1051,7 @@
+ func (w *MainWindow) openHistory() {
+ 	w.populateHistory()
+ 	w.historyDialog.Present(&w.ApplicationWindow.Widget)
++	w.historyDialog.searchButton.GrabFocus()
+ }
+ 
+ func (w *MainWindow) navigateBack() {
+diff --git a/internal/components/requests_dialog.go b/internal/components/requests_dialog.go
+index 1ac84cb74278112a22478af3f506552aba5375dc..395f5c13bfae3d9614052c4643d9793e4acc5024 100644
+--- a/internal/components/requests_dialog.go
++++ b/internal/components/requests_dialog.go
+@@ -9,6 +9,7 @@
+ 	"codeberg.org/pojntfx/phial/assets/resources"
+ 	"codeberg.org/pojntfx/phial/pkg/state"
+ 	"codeberg.org/puregotk/puregotk/v4/adw"
++	"codeberg.org/puregotk/puregotk/v4/gdk"
+ 	"codeberg.org/puregotk/puregotk/v4/gio"
+ 	"codeberg.org/puregotk/puregotk/v4/glib"
+ 	"codeberg.org/puregotk/puregotk/v4/gobject"
+@@ -90,6 +91,31 @@ 	}
+ 	dialog.callbacks = append(dialog.callbacks, &onSearchChanged)
+ 	dialog.searchEntry.ConnectSearchChanged(&onSearchChanged)
+ 
++	keyController := gtk.NewEventControllerKey()
++	keyController.SetPropagationPhase(gtk.PhaseCaptureValue)
++	onKeyPressed := func(_ gtk.EventControllerKey, keyval uint32, _ uint32, state gdk.ModifierType) bool {
++		if int32(keyval) == gdk.KEY_Escape && dialog.searchButton.GetActive() {
++			dialog.searchButton.SetActive(false)
++			dialog.searchButton.GrabFocus()
++
++			return true
++		}
++
++		if int32(keyval) == gdk.KEY_f && state&gdk.ControlMaskValue != 0 {
++			dialog.searchButton.SetActive(!dialog.searchButton.GetActive())
++			if dialog.searchButton.GetActive() {
++				dialog.searchEntry.GrabFocus()
++			}
++
++			return true
++		}
++
++		return false
++	}
++	dialog.callbacks = append(dialog.callbacks, &onKeyPressed)
++	keyController.ConnectKeyPressed(&onKeyPressed)
++	dialog.Widget.AddController(&keyController.EventController)
++
+ 	return v
+ }
+ 
+@@ -105,7 +131,7 @@ 			if !window.store.IsExternalRequest(request.ID) {
+ 				continue
+ 			}
+ 			pending++
+-			if !grantSearchMatches(query, request.Target, request.Status) {
++			if !grantSearchMatches(query, request.Target, request.Status) && !strings.Contains(strings.ToLower(request.ID), query) {
+ 				continue
+ 			}
+ 			matches++
+diff --git a/po/phial.pot b/po/phial.pot
+index 0b3fbca769c60aa5fcfe33a2d3be74d628a18c0e..e3bf9feb57d708c941b8e2eb108dec943dad3fd1 100644
+--- a/po/phial.pot
++++ b/po/phial.pot
+@@ -11,15 +11,15 @@ #: ../assets/resources/grant-action-dialog.blp:19
+ #: ../assets/resources/create-machine-dialog.blp:19
+ #: ../assets/resources/grant-dialog.blp:19
+ #: ../assets/resources/install-machine-dialog.blp:19
+-#: ../internal/components/grant_dialog.go:443
+-#: ../internal/components/grant_dialog.go:555
+-#: ../internal/components/grant_dialog.go:595
+-#: ../internal/components/main_window.go:641
+-#: ../internal/components/main_window.go:736
+-#: ../internal/components/main_window.go:1042
+-#: ../internal/components/main_window.go:1067
+-#: ../internal/components/main_window.go:1092
+-#: ../internal/components/main_window.go:1272
++#: ../internal/components/grant_dialog.go:444
++#: ../internal/components/grant_dialog.go:556
++#: ../internal/components/grant_dialog.go:596
++#: ../internal/components/main_window.go:663
++#: ../internal/components/main_window.go:758
++#: ../internal/components/main_window.go:1076
++#: ../internal/components/main_window.go:1101
++#: ../internal/components/main_window.go:1126
++#: ../internal/components/main_window.go:1306
+ #: ../internal/components/grants.go:303 ../internal/components/grants.go:332
+ #: ../internal/components/grants.go:417 ../internal/components/grants.go:582
+ #: ../internal/components/grants.go:613
+@@ -117,7 +117,7 @@ msgid "You're Ready"
+ msgstr ""
+ 
+ #: ../assets/resources/setup-dialog.blp:235
+-#: ../internal/components/main_window.go:830
++#: ../internal/components/main_window.go:852
+ msgid "Create your first machine"
+ msgstr ""
+ 
+@@ -451,8 +451,8 @@ msgstr ""
+ 
+ #: ../assets/resources/guest-applications-dialog.blp:5
+ #: ../assets/resources/guest-applications-dialog.blp:24
+-#: ../internal/components/guest_applications_dialog.go:150
+ #: ../internal/components/guest_applications_dialog.go:151
++#: ../internal/components/guest_applications_dialog.go:152
+ msgid "Guest Applications"
+ msgstr ""
+ 
+@@ -543,36 +543,40 @@ msgid "Preferences"
+ msgstr ""
+ 
+ #: ../assets/resources/shortcuts-dialog.blp:24
++msgid "Search"
++msgstr ""
++
++#: ../assets/resources/shortcuts-dialog.blp:29
+ msgid "Close window"
+ msgstr ""
+ 
+-#: ../assets/resources/shortcuts-dialog.blp:29
++#: ../assets/resources/shortcuts-dialog.blp:34
+ msgid "Quit"
+ msgstr ""
+ 
+-#: ../assets/resources/shortcuts-dialog.blp:35
++#: ../assets/resources/shortcuts-dialog.blp:40
+ msgid "Navigation"
+ msgstr ""
+ 
+-#: ../assets/resources/shortcuts-dialog.blp:38
++#: ../assets/resources/shortcuts-dialog.blp:43
+ msgid "Switch to sidebar item 1 to 9"
+ msgstr ""
+ 
+-#: ../assets/resources/shortcuts-dialog.blp:43
++#: ../assets/resources/shortcuts-dialog.blp:48
+ msgid "Open History"
+ msgstr ""
+ 
+-#: ../assets/resources/shortcuts-dialog.blp:49
++#: ../assets/resources/shortcuts-dialog.blp:54
+ #: ../assets/resources/window.blp:138 ../assets/resources/window.blp:179
+ #: ../assets/resources/preferences-dialog.blp:10
+ msgid "Machines"
+ msgstr ""
+ 
+-#: ../assets/resources/shortcuts-dialog.blp:52
++#: ../assets/resources/shortcuts-dialog.blp:57
+ msgid "New machine"
+ msgstr ""
+ 
+-#: ../assets/resources/shortcuts-dialog.blp:57
++#: ../assets/resources/shortcuts-dialog.blp:62
+ msgid "Edit machine"
+ msgstr ""
+ 
+@@ -684,7 +688,7 @@ msgid "Search grants"
+ msgstr ""
+ 
+ #: ../assets/resources/window.blp:321
+-#: ../internal/components/grant_dialog.go:284
++#: ../internal/components/grant_dialog.go:285
+ #: ../internal/components/grants.go:107
+ msgid "No Grants"
+ msgstr ""
+@@ -727,8 +731,8 @@ msgstr ""
+ 
+ #: ../assets/resources/grant-dialog.blp:5
+ #: ../assets/resources/grant-dialog.blp:33
+-#: ../internal/components/grant_dialog.go:138
+ #: ../internal/components/grant_dialog.go:139
++#: ../internal/components/grant_dialog.go:140
+ #: ../internal/components/secrets.go:232
+ msgid "Grant Access"
+ msgstr ""
+@@ -738,8 +742,8 @@ msgid "Search Machines"
+ msgstr ""
+ 
+ #: ../assets/resources/grant-dialog.blp:38
+-#: ../internal/components/grant_dialog.go:146
+-#: ../internal/components/grant_dialog.go:556
++#: ../internal/components/grant_dialog.go:147
++#: ../internal/components/grant_dialog.go:557
+ #: ../internal/components/grants.go:583
+ msgid "_Grant"
+ msgstr ""
+@@ -848,7 +852,7 @@ msgid "The guest agent is out of date"
+ msgstr ""
+ 
+ #: ../assets/resources/machine-page.blp:225
+-#: ../internal/components/main_window.go:1068
++#: ../internal/components/main_window.go:1102
+ msgid "_Reprovision"
+ msgstr ""
+ 
+@@ -1116,16 +1120,16 @@ #: ../internal/components/usb_dialog.go:182
+ msgid "USB hub added"
+ msgstr ""
+ 
+-#: ../internal/components/guest_applications_dialog.go:200
++#: ../internal/components/guest_applications_dialog.go:201
+ msgid "No Matching Applications"
+ msgstr ""
+ 
+-#: ../internal/components/guest_applications_dialog.go:224
++#: ../internal/components/guest_applications_dialog.go:225
+ #, c-format
+ msgid "%s opened on this host"
+ msgstr ""
+ 
+-#: ../internal/components/guest_applications_dialog.go:226
++#: ../internal/components/guest_applications_dialog.go:227
+ #, c-format
+ msgid "%s opened in Remote Desktop"
+ msgstr ""
+@@ -1212,7 +1216,7 @@ msgid "Grant revoked"
+ msgstr ""
+ 
+ #: ../internal/components/history.go:210
+-#: ../internal/components/grant_dialog.go:352
++#: ../internal/components/grant_dialog.go:353
+ #: ../internal/components/grants.go:154
+ msgid "Grant restored"
+ msgstr ""
+@@ -1230,7 +1234,7 @@ msgid "Grant uses added"
+ msgstr ""
+ 
+ #: ../internal/components/history.go:218
+-#: ../internal/components/grant_dialog.go:460
++#: ../internal/components/grant_dialog.go:461
+ #: ../internal/components/grants.go:349
+ msgid "Grant deleted"
+ msgstr ""
+@@ -1271,43 +1275,43 @@ #: ../internal/components/history.go:236
+ msgid "Machine reprovisioned"
+ msgstr ""
+ 
+-#: ../internal/components/requests_dialog.go:117
++#: ../internal/components/requests_dialog.go:143
+ msgid "No Requests"
+ msgstr ""
+ 
+-#: ../internal/components/requests_dialog.go:119
++#: ../internal/components/requests_dialog.go:145
+ msgid "No Matching Requests"
+ msgstr ""
+ 
+-#: ../internal/components/requests_dialog.go:153
++#: ../internal/components/requests_dialog.go:179
+ msgid "Approve Request"
+ msgstr ""
+ 
+-#: ../internal/components/requests_dialog.go:158
++#: ../internal/components/requests_dialog.go:184
+ msgid "Could not approve the request"
+ msgstr ""
+ 
+-#: ../internal/components/requests_dialog.go:164
++#: ../internal/components/requests_dialog.go:190
+ msgid "Request Menu"
+ msgstr ""
+ 
+-#: ../internal/components/requests_dialog.go:166
++#: ../internal/components/requests_dialog.go:192
+ msgid "Confirm..."
+ msgstr ""
+ 
+-#: ../internal/components/requests_dialog.go:173
++#: ../internal/components/requests_dialog.go:199
+ msgid "Cancel Confirmation"
+ msgstr ""
+ 
+-#: ../internal/components/requests_dialog.go:177
++#: ../internal/components/requests_dialog.go:203
+ msgid "Could not cancel the confirmation"
+ msgstr ""
+ 
+-#: ../internal/components/requests_dialog.go:182
++#: ../internal/components/requests_dialog.go:208
+ msgid "Confirmation cancelled"
+ msgstr ""
+ 
+-#: ../internal/components/requests_dialog.go:186
++#: ../internal/components/requests_dialog.go:212
+ #: ../internal/components/grants.go:239
+ msgid "Deny Request..."
+ msgstr ""
+@@ -1320,219 +1324,219 @@ #: ../internal/components/install_machine_dialog.go:57
+ msgid "AlmaLinux"
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:190
++#: ../internal/components/grant_dialog.go:191
+ msgid "Create a machine first"
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:192
++#: ../internal/components/grant_dialog.go:193
+ msgid "Install a machine first"
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:194
++#: ../internal/components/grant_dialog.go:195
+ msgid "Access is already granted to every machine"
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:240
+ #: ../internal/components/grant_dialog.go:241
++#: ../internal/components/grant_dialog.go:242
+ #: ../internal/components/secrets.go:241
+ msgid "Manage Grants"
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:286
++#: ../internal/components/grant_dialog.go:287
+ #: ../internal/components/grants.go:104
+ msgid "No Matching Grants"
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:312
++#: ../internal/components/grant_dialog.go:313
+ #: ../internal/components/grants.go:158 ../internal/components/grants.go:241
+ msgid "Extend Expiry..."
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:322
++#: ../internal/components/grant_dialog.go:323
+ #: ../internal/components/grants.go:165 ../internal/components/grants.go:243
+ msgid "Add Uses..."
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:331
++#: ../internal/components/grant_dialog.go:332
+ #: ../internal/components/grants.go:183
+ msgid "Revoke Grant..."
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:343
++#: ../internal/components/grant_dialog.go:344
+ #: ../internal/components/grants.go:145 ../internal/components/grants.go:235
+ msgid "Restore Grant"
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:347
++#: ../internal/components/grant_dialog.go:348
+ #: ../internal/components/grants.go:149
+ msgid "Could not restore the grant"
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:358
++#: ../internal/components/grant_dialog.go:359
+ #: ../internal/components/grants.go:172 ../internal/components/grants.go:237
+ msgid "Delete Grant..."
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:398
++#: ../internal/components/grant_dialog.go:399
+ #: ../internal/components/grants.go:369
+ msgid "Extension"
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:402
++#: ../internal/components/grant_dialog.go:403
+ #: ../internal/components/grants.go:373
+ msgid "Extend Expiry"
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:402
++#: ../internal/components/grant_dialog.go:403
+ #: ../internal/components/grants.go:373
+ msgid "_Extend"
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:409
++#: ../internal/components/grant_dialog.go:410
+ #: ../internal/components/grants.go:380
+ msgid "Could not extend the expiry"
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:414
++#: ../internal/components/grant_dialog.go:415
+ #: ../internal/components/grants.go:385
+ msgid "Expiry extended"
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:422
++#: ../internal/components/grant_dialog.go:423
+ #: ../internal/components/grants.go:392
+ msgid "Additional Uses"
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:425
++#: ../internal/components/grant_dialog.go:426
+ #: ../internal/components/grants.go:395
+ msgid "Add Uses"
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:425
++#: ../internal/components/grant_dialog.go:426
+ #: ../internal/components/grants.go:395
+ msgid "_Add Uses"
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:427
++#: ../internal/components/grant_dialog.go:428
+ #: ../internal/components/grants.go:397
+ msgid "Could not add uses"
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:432
++#: ../internal/components/grant_dialog.go:433
+ #: ../internal/components/grants.go:402
+ msgid "Uses added"
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:440
++#: ../internal/components/grant_dialog.go:441
+ #: ../internal/components/grants.go:329
+ msgid "Delete Grant?"
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:441
++#: ../internal/components/grant_dialog.go:442
+ #: ../internal/components/grants.go:330
+ msgid "This deletes the grant for %v. Terms: %v."
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:444
+-#: ../internal/components/main_window.go:642
+-#: ../internal/components/main_window.go:1093
++#: ../internal/components/grant_dialog.go:445
++#: ../internal/components/main_window.go:664
++#: ../internal/components/main_window.go:1127
+ #: ../internal/components/grants.go:333
+ msgid "_Delete"
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:455
++#: ../internal/components/grant_dialog.go:456
+ #: ../internal/components/grants.go:344
+ msgid "Could not delete the grant"
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:518
++#: ../internal/components/grant_dialog.go:519
+ msgid "Could not grant access"
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:535
++#: ../internal/components/grant_dialog.go:536
+ msgid "This grants access to %v. Terms: %v"
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:537
++#: ../internal/components/grant_dialog.go:538
+ msgid "This grants access to %v for %v. Terms: %v"
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:540
++#: ../internal/components/grant_dialog.go:541
+ msgid "This access has no use limit"
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:542
++#: ../internal/components/grant_dialog.go:543
+ msgid "This access allows more than 10 uses"
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:545
++#: ../internal/components/grant_dialog.go:546
+ msgid "This access has no expiry"
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:547
++#: ../internal/components/grant_dialog.go:548
+ msgid "This access lasts longer than 1 week"
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:550
++#: ../internal/components/grant_dialog.go:551
+ msgid "This grant reactivates after an app restart"
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:553
++#: ../internal/components/grant_dialog.go:554
+ msgid "Are you sure you want to grant this access?"
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:554
++#: ../internal/components/grant_dialog.go:555
+ #: ../internal/components/grants.go:581
+ msgid "Grant Access?"
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:564
++#: ../internal/components/grant_dialog.go:565
+ msgid "Could not cancel the request"
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:571
++#: ../internal/components/grant_dialog.go:572
+ #: ../internal/components/grants.go:594
+ msgid "Could not confirm the request"
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:584
++#: ../internal/components/grant_dialog.go:585
+ #: ../internal/components/grants.go:292
+ msgid "This revokes access to %v for %v. Terms: %v."
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:586
++#: ../internal/components/grant_dialog.go:587
+ #: ../internal/components/grants.go:294
+ msgid "This revokes access to %v. Terms: %v."
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:589
++#: ../internal/components/grant_dialog.go:590
+ #: ../internal/components/grants.go:297
+ msgid " The grant can be restored later."
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:591
++#: ../internal/components/grant_dialog.go:592
+ #: ../internal/components/grants.go:299
+ msgid " The grant moves to History and cannot be restored."
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:594
++#: ../internal/components/grant_dialog.go:595
+ msgid "Revoke Access?"
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:596
++#: ../internal/components/grant_dialog.go:597
+ #: ../internal/components/grants.go:304
+ msgid "_Revoke"
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:607
++#: ../internal/components/grant_dialog.go:608
+ msgid "Could not revoke access"
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:612
++#: ../internal/components/grant_dialog.go:613
+ msgid "Access revoked"
+ msgstr ""
+ 
+-#: ../internal/components/grant_dialog.go:621
++#: ../internal/components/grant_dialog.go:622
+ msgid "Access granted"
+ msgstr ""
+ 
+@@ -1561,149 +1565,149 @@ #: ../internal/components/application.go:95
+ msgid "translator-credits"
+ msgstr ""
+ 
+-#: ../internal/components/main_window.go:223
++#: ../internal/components/main_window.go:225
+ msgid "Could not open the log"
+ msgstr ""
+ 
+-#: ../internal/components/main_window.go:638
++#: ../internal/components/main_window.go:660
+ msgid "Delete Token?"
+ msgstr ""
+ 
+-#: ../internal/components/main_window.go:639
++#: ../internal/components/main_window.go:661
+ #, c-format
+ msgid "This deletes %s and revokes its grants."
+ msgstr ""
+ 
+-#: ../internal/components/main_window.go:674
++#: ../internal/components/main_window.go:696
+ msgid "Stop Sharing Folder?"
+ msgstr ""
+ 
+-#: ../internal/components/main_window.go:675
++#: ../internal/components/main_window.go:697
+ #, c-format
+ msgid "This stops sharing %s with %s."
+ msgstr ""
+ 
+-#: ../internal/components/main_window.go:676
++#: ../internal/components/main_window.go:698
+ msgid "_Stop Sharing"
+ msgstr ""
+ 
+-#: ../internal/components/main_window.go:677
++#: ../internal/components/main_window.go:699
+ msgid "Could not stop sharing folder"
+ msgstr ""
+ 
+-#: ../internal/components/main_window.go:678
++#: ../internal/components/main_window.go:700
+ msgid "Folder sharing stopped"
+ msgstr ""
+ 
+-#: ../internal/components/main_window.go:698
++#: ../internal/components/main_window.go:720
+ msgid "Remove USB Device?"
+ msgstr ""
+ 
+-#: ../internal/components/main_window.go:699
+-#: ../internal/components/main_window.go:723
++#: ../internal/components/main_window.go:721
++#: ../internal/components/main_window.go:745
+ #, c-format
+ msgid "This removes %s from %s."
+ msgstr ""
+ 
+-#: ../internal/components/main_window.go:700
+-#: ../internal/components/main_window.go:724
++#: ../internal/components/main_window.go:722
++#: ../internal/components/main_window.go:746
+ msgid "_Remove"
+ msgstr ""
+ 
+-#: ../internal/components/main_window.go:701
++#: ../internal/components/main_window.go:723
+ msgid "Could not remove USB device"
+ msgstr ""
+ 
+-#: ../internal/components/main_window.go:702
++#: ../internal/components/main_window.go:724
+ msgid "USB device removed"
+ msgstr ""
+ 
+-#: ../internal/components/main_window.go:722
++#: ../internal/components/main_window.go:744
+ msgid "Remove USB Hub?"
+ msgstr ""
+ 
+-#: ../internal/components/main_window.go:725
++#: ../internal/components/main_window.go:747
+ msgid "Could not remove USB hub"
+ msgstr ""
+ 
+-#: ../internal/components/main_window.go:726
++#: ../internal/components/main_window.go:748
+ msgid "USB hub removed"
+ msgstr ""
+ 
+-#: ../internal/components/main_window.go:828
++#: ../internal/components/main_window.go:850
+ msgid "Get Started"
+ msgstr ""
+ 
+-#: ../internal/components/main_window.go:1039
++#: ../internal/components/main_window.go:1073
+ msgid "Restart Machine?"
+ msgstr ""
+ 
+-#: ../internal/components/main_window.go:1040
++#: ../internal/components/main_window.go:1074
+ msgid "This restarts %v."
+ msgstr ""
+ 
+-#: ../internal/components/main_window.go:1043
++#: ../internal/components/main_window.go:1077
+ msgid "_Restart"
+ msgstr ""
+ 
+-#: ../internal/components/main_window.go:1064
++#: ../internal/components/main_window.go:1098
+ msgid "Reprovision Machine?"
+ msgstr ""
+ 
+-#: ../internal/components/main_window.go:1065
++#: ../internal/components/main_window.go:1099
+ msgid "This reinstalls the guest agent in %v. No data is lost."
+ msgstr ""
+ 
+-#: ../internal/components/main_window.go:1089
++#: ../internal/components/main_window.go:1123
+ msgid "Delete the Machine?"
+ msgstr ""
+ 
+-#: ../internal/components/main_window.go:1090
++#: ../internal/components/main_window.go:1124
+ #, c-format
+ msgid "This deletes %s and its disk image. You cannot undo this."
+ msgstr ""
+ 
+-#: ../internal/components/main_window.go:1111
++#: ../internal/components/main_window.go:1145
+ msgid "Could not delete the machine disk image"
+ msgstr ""
+ 
+-#: ../internal/components/main_window.go:1261
++#: ../internal/components/main_window.go:1295
+ msgid "Stop Machine?"
+ msgstr ""
+ 
+-#: ../internal/components/main_window.go:1262
++#: ../internal/components/main_window.go:1296
+ msgid "This stops the machine."
+ msgstr ""
+ 
+-#: ../internal/components/main_window.go:1263
++#: ../internal/components/main_window.go:1297
+ msgid "_Stop"
+ msgstr ""
+ 
+-#: ../internal/components/main_window.go:1266
++#: ../internal/components/main_window.go:1300
+ msgid "Cancel Startup?"
+ msgstr ""
+ 
+-#: ../internal/components/main_window.go:1267
++#: ../internal/components/main_window.go:1301
+ msgid "This stops the machine before startup finishes."
+ msgstr ""
+ 
+-#: ../internal/components/main_window.go:1268
++#: ../internal/components/main_window.go:1302
+ msgid "_Cancel Startup"
+ msgstr ""
+ 
+-#: ../internal/components/main_window.go:1294
++#: ../internal/components/main_window.go:1328
+ msgid "Cancel the Installation?"
+ msgstr ""
+ 
+-#: ../internal/components/main_window.go:1295
++#: ../internal/components/main_window.go:1329
+ msgid "This stops the installer and removes the partial disk."
+ msgstr ""
+ 
+-#: ../internal/components/main_window.go:1297
++#: ../internal/components/main_window.go:1331
+ msgid "_Keep Installing"
+ msgstr ""
+ 
+-#: ../internal/components/main_window.go:1298
++#: ../internal/components/main_window.go:1332
+ msgid "_Cancel Installation"
+ msgstr ""
+ 
+
