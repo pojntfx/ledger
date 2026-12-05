@@ -1,0 +1,323 @@
+From c527f4b248b7521fa7a08d37deff35e661cea434 Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Sat, 05 Dec 2026 17:56:45 +0100
+Subject: [PATCH] feat: Add Tangled to the last commit card
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/README.md b/README.md
+index 61e77035f2a9350bdf82ace2986afed2370185f9..85c67665bf93b5148c5873c87b3a8feed14629c5 100644
+--- a/README.md
++++ b/README.md
+@@ -14,7 +14,7 @@ It provides the following information:
+ 
+ - Personal details (name, profession, pronouns)
+ - Social media details (Bluesky/Twitter (through [nitter](https://nitter.net/))/Instagram/Mastodon, Discord/Matrix/Signal, phone/mail)
+-- Latest GitHub commit
++- Latest commit from GitHub, Forgejo/Codeberg or Tangled
+ - Livestream (Twitch & YouTube) status
+ - Articles with comments
+ - Latest toots & tweets
+diff --git a/api/forges/index.go b/api/forges/index.go
+index 32647cd9ab6d61f79b8279d90650cf2a5c00f9b2..5d08219ca8a9d86d8ba9109d3fa96114538c4cfd 100644
+--- a/api/forges/index.go
++++ b/api/forges/index.go
+@@ -14,6 +14,7 @@
+ 	"codeberg.org/mvdkleijn/forgejo-sdk/forgejo"
+ 	"github.com/google/go-github/v92/github"
+ 	"github.com/pojntfx/felicitas.pojtinger.com/data"
++	forgepkg "github.com/pojntfx/felicitas.pojtinger.com/pkg/forges"
+ 	"golang.org/x/oauth2"
+ 	"gopkg.in/yaml.v3"
+ )
+@@ -32,6 +33,7 @@
+ const (
+ 	ForgeTypeGitHub  ForgeType = "github"
+ 	ForgeTypeForgejo ForgeType = "forgejo"
++	ForgeTypeTangled ForgeType = "tangled"
+ )
+ 
+ type ForgeConfig struct {
+@@ -69,6 +71,11 @@
+ 		panic("missing username query parameter")
+ 	}
+ 
++	tangledUsername := r.URL.Query().Get("tangledUsername")
++	if tangledUsername == "" {
++		tangledUsername = username
++	}
++
+ 	var forgesList []ForgeConfig
+ 	if err := yaml.Unmarshal(forgesYAML, &forgesList); err != nil {
+ 		panic(err)
+@@ -87,6 +94,8 @@ 		case ForgeTypeGitHub:
+ 			output, err = fetchGitHubActivity(r, forge, username, token)
+ 		case ForgeTypeForgejo:
+ 			output, err = fetchForgejoActivity(r, forge, username, token)
++		case ForgeTypeTangled:
++			output, err = fetchTangledActivity(r, forge, tangledUsername)
+ 		}
+ 
+ 		if err != nil {
+@@ -282,3 +291,21 @@ 	}
+ 
+ 	return output, nil
+ }
++
++func fetchTangledActivity(r *http.Request, forge ForgeConfig, username string) (Output, error) {
++	activity, err := forgepkg.FetchTangledActivity(r.Context(), forge.API, forge.CDN, username)
++	if err != nil {
++		return Output{}, err
++	}
++
++	return Output{
++		UserName:           activity.UserName,
++		UserFollowerCount:  activity.UserFollowerCount,
++		UserURL:            activity.UserURL,
++		LastCommitTime:     activity.LastCommitTime,
++		LastCommitRepoName: activity.LastCommitRepoName,
++		LastCommitRepoURL:  activity.LastCommitRepoURL,
++		LastCommitMessage:  activity.LastCommitMessage,
++		LastCommitURL:      activity.LastCommitURL,
++	}, nil
++}
+diff --git a/assets/scss/main.scss b/assets/scss/main.scss
+index d9c25c6042258c9698d5094640fdaa552227e407..1cb9afc293456c6e3bae88b7980c9c14d7cd7136 100644
+--- a/assets/scss/main.scss
++++ b/assets/scss/main.scss
+@@ -250,7 +250,7 @@     border-width: 0;
+   }
+ }
+ 
+-.pf-v6-x-octocat {
++.pf-v6-x-forge-icon {
+   width: 90px;
+ 
+   @media (prefers-color-scheme: dark) {
+diff --git a/data/forges.yaml b/data/forges.yaml
+index 3cd38bd2077dc373c8d61a7265ea0c7915bf95ea..c8f89377b2caeb64c13d64a413231c96c79fe613 100644
+--- a/data/forges.yaml
++++ b/data/forges.yaml
+@@ -16,4 +16,5 @@ - domain: tangled.org
+   type: tangled
+   api: https://api.tangled.org/
+   cdn: https://tangled.org/
++  icon: /img/tangled.svg
+   name: Tangled
+diff --git a/data/integrations.yaml b/data/integrations.yaml
+index 809514fee856fdc60f85bdb6952d03eac72d3154..9ed6b1bd74d1537c7001dc7319f1d57a2939265d 100644
+--- a/data/integrations.yaml
++++ b/data/integrations.yaml
+@@ -17,6 +17,9 @@ github:
+   enabled: true
+   username: pojntfx
+   projects: true
++tangled:
++  enabled: true
++  username: felicitas.pojtinger.com
+ bluesky:
+   enabled: false
+   username: felicitas.pojtinger.com
+diff --git a/layouts/index.html b/layouts/index.html
+index bccea6939586336b7c7d10b338bb47bb6a5c6862..4ce7c5af6d287036cf510d3974d6a6a7c53855d6 100644
+--- a/layouts/index.html
++++ b/layouts/index.html
+@@ -124,7 +124,7 @@     </div>
+ 
+     {{ if .Site.Data.integrations.github.enabled }}
+       <section class="pf-v6-x-commitwrapper pf-v6-u-mb-md" id="commit">
+-        {{ partial "lastcommit" (dict "ID" "lastcommit" "Username" .Site.Data.integrations.github.username "BaseURL" .Site.BaseURL ) }}
++        {{ partial "lastcommit" (dict "ID" "lastcommit" "Username" .Site.Data.integrations.github.username "TangledUsername" .Site.Data.integrations.tangled.username "BaseURL" .Site.BaseURL ) }}
+       </section>
+     {{ end }}
+ 
+diff --git a/layouts/partials/lastcommit.html b/layouts/partials/lastcommit.html
+index f764fbd33b89692a463384c6d0c3bea8b5ac6ebc..8cb14bf95b3198eb596fa3fb744f48d5e40c0b85 100644
+--- a/layouts/partials/lastcommit.html
++++ b/layouts/partials/lastcommit.html
+@@ -8,7 +8,7 @@       class="lastcommit__user__url lastcommit__content pf-v6-u-display-none pf-v6-x-u-hoverable pf-v6-x-u-hoverable--rotate"
+       target="_blank"
+     >
+       <img
+-        class="lastcommit__forge__icon pf-v6-u-p-md pf-v6-x-octocat pf-v6-u-display-none pf-v6-u-display-flex-on-md pf-v6-u-px-md"
++        class="lastcommit__forge__icon pf-v6-u-p-md pf-v6-x-forge-icon pf-v6-u-display-none pf-v6-u-display-flex-on-md pf-v6-u-px-md"
+       />
+     </a>
+     <div
+@@ -78,7 +78,7 @@ const base = "{{ .BaseURL }}";
+ const container = document.querySelector("#{{ .ID }}");
+ 
+ const lastCommit = await (
+-  await fetch(`${base}api/forges?username={{ .Username }}`)
++  await fetch(`${base}api/forges?username={{ .Username }}&tangledUsername={{ .TangledUsername }}`)
+ ).json();
+ 
+ // Forge icon and name
+diff --git a/pkg/forges/tangled.go b/pkg/forges/tangled.go
+index 03957b02faeb01a3b117d828998ba5c86bc5b6e2..9bb137faa6e898f720730852c011b4acb61bf7db 100644
+--- a/pkg/forges/tangled.go
++++ b/pkg/forges/tangled.go
+@@ -28,6 +28,17 @@ 	client *atclient.APIClient
+ 	dir    identity.Directory
+ }
+ 
++type TangledActivity struct {
++	UserName           string
++	UserFollowerCount  int
++	UserURL            string
++	LastCommitTime     string
++	LastCommitRepoName string
++	LastCommitRepoURL  string
++	LastCommitMessage  string
++	LastCommitURL      string
++}
++
+ func newTangled(ctx context.Context, api, cdn string) *tangledClient {
+ 	return &tangledClient{
+ 		ctx:    ctx,
+@@ -35,6 +46,10 @@ 		cdn:    cdn,
+ 		client: newTangledAPIClient(api),
+ 		dir:    identity.DefaultDirectory(),
+ 	}
++}
++
++func FetchTangledActivity(ctx context.Context, api, cdn, handle string) (*TangledActivity, error) {
++	return newTangled(ctx, api, cdn).activity(handle)
+ }
+ 
+ func newTangledAPIClient(host string) *atclient.APIClient {
+@@ -180,6 +195,119 @@ 		Icon:        icon,
+ 		ForgeDomain: forge.Domain,
+ 		ForgeIcon:   forge.Icon,
+ 		ForgeName:   forge.Name,
++	}, nil
++}
++
++func (t *tangledClient) activity(handle string) (*TangledActivity, error) {
++	owner, err := t.resolveHandle(handle)
++	if err != nil {
++		return nil, err
++	}
++
++	repos, err := org_tangled.RepoListRepos(t.ctx, t.client, "", 50, 0, "", string(owner))
++	if err != nil {
++		return nil, fmt.Errorf("failed to list Tangled repositories: %w", err)
++	}
++
++	followers, err := org_tangled.GraphCountFollows(t.ctx, t.client, string(owner))
++	if err != nil {
++		return nil, fmt.Errorf("failed to count Tangled followers: %w", err)
++	}
++
++	var (
++		latestTime    time.Time
++		latestName    string
++		latestHash    string
++		latestMessage string
++	)
++
++	for _, item := range repos.Items {
++		if item.Value == nil {
++			return nil, fmt.Errorf("missing manifest for Tangled repository: %s", item.Uri)
++		}
++
++		manifest, ok := item.Value.Val.(*org_tangled.RepoManifest)
++		if !ok || manifest.Declaration == nil {
++			return nil, fmt.Errorf("invalid manifest for Tangled repository: %s", item.Uri)
++		}
++
++		name := manifest.Declaration.Name
++
++		uri, err := syntax.ParseATURI(item.Uri)
++		if err != nil {
++			return nil, fmt.Errorf("failed to parse Tangled repository URI: %w", err)
++		}
++
++		project, err := org_tangled.RepoGetRepoByName(t.ctx, t.client, name, string(owner))
++		if err != nil {
++			return nil, fmt.Errorf("failed to get Tangled repository %s: %w", name, err)
++		}
++
++		if project.Knot == nil {
++			return nil, fmt.Errorf("missing knot for Tangled repository: %s", name)
++		}
++
++		knot := newTangledAPIClient(tangledKnotURL(*project.Knot))
++
++		branches, err := org_tangled.GitListBranches(t.ctx, knot, "", 0, string(uri.Authority()))
++		if err != nil {
++			return nil, fmt.Errorf("failed to list Tangled branches: %w", err)
++		}
++
++		if branches.DefaultBranch == nil {
++			return nil, fmt.Errorf("missing default branch for Tangled repository: %s", name)
++		}
++
++		commit, err := org_tangled.GitGetBranch(t.ctx, knot, *branches.DefaultBranch, string(uri.Authority()))
++		if err != nil {
++			return nil, fmt.Errorf("failed to get Tangled branch %s: %w", *branches.DefaultBranch, err)
++		}
++
++		if commit.Author == nil {
++			return nil, fmt.Errorf("missing author for Tangled commit: %s", *branches.DefaultBranch)
++		}
++
++		when, err := time.Parse(time.RFC3339, commit.Author.When)
++		if err != nil {
++			return nil, fmt.Errorf("failed to parse Tangled commit date: %w", err)
++		}
++
++		if latestTime.IsZero() || when.After(latestTime) {
++			latestTime = when
++			latestName = name
++			latestHash = commit.Hash
++			latestMessage = commit.Message
++		}
++	}
++
++	if latestTime.IsZero() {
++		return nil, fmt.Errorf("no commits found for Tangled handle: %s", handle)
++	}
++
++	userURL, err := url.JoinPath(t.cdn, handle)
++	if err != nil {
++		return nil, fmt.Errorf("failed to construct user URL: %w", err)
++	}
++
++	repoURL, err := url.JoinPath(t.cdn, handle, latestName)
++	if err != nil {
++		return nil, fmt.Errorf("failed to construct repository URL: %w", err)
++	}
++
++	commitURL, err := url.JoinPath(t.cdn, handle, latestName, "commit", latestHash)
++	if err != nil {
++		return nil, fmt.Errorf("failed to construct commit URL: %w", err)
++	}
++
++	return &TangledActivity{
++		UserName:           handle,
++		UserFollowerCount:  int(followers.Count),
++		UserURL:            userURL,
++		LastCommitTime:     latestTime.Format(time.RFC3339),
++		LastCommitRepoName: latestName,
++		LastCommitRepoURL:  repoURL,
++		LastCommitMessage:  latestMessage,
++		LastCommitURL:      commitURL,
+ 	}, nil
+ }
+ 
+diff --git a/static/img/tangled.svg b/static/img/tangled.svg
+new file mode 100644
+index 0000000000000000000000000000000000000000..ff1e9336c796f7ee1e9d11a2597cac0d752cba6d
+--- /dev/null
++++ b/static/img/tangled.svg
+@@ -0,0 +1,8 @@
++
++<svg
++  class=""
++  viewBox="0 0 32 32"
++  fill="#0a0a0a"
++  xmlns="http://www.w3.org/2000/svg">
++      <path fill-rule="evenodd" clip-rule="evenodd" d="M15.0788 2.28032C17.1268 0.00211406 20.6953 -0.671906 23.4196 0.727584C25.4977 1.72302 26.9835 3.8 27.3444 6.0645C29.3219 6.85907 30.9877 8.48006 31.6413 10.5372C32.0782 11.8105 32.0922 13.2131 31.8092 14.5206C31.3035 16.5612 29.8673 18.2986 28.0084 19.2481C28.0129 19.6112 29.2035 22.2301 29.0045 24.2061C28.9609 26.6763 27.3985 29.0172 25.2321 30.1543C23.9679 30.8944 22.4694 30.8808 21.0963 30.8663C20.0561 30.8577 19.2621 30.5546 18.401 30.0274C17.1663 29.3758 16.2235 28.281 15.5495 27.0743C14.4787 28.4068 13.0472 29.2151 11.445 29.6719C10.7627 29.8706 9.56729 30.0724 7.58658 29.3526C4.73221 28.3907 2.65311 25.4114 2.88931 22.376C2.84608 21.1179 3.30358 19.8829 3.95181 18.8213C2.2223 17.8903 0.81231 16.3268 0.272122 14.4102C-0.0560871 13.3608 -0.042258 12.2301 0.0787624 11.1514C0.512215 8.6045 2.41664 6.38944 4.8688 5.59282C5.84756 3.3558 7.98326 1.68746 10.403 1.3477C12.0097 1.1233 13.6731 1.46128 15.0788 2.28032ZM17.779 9.11821C16.3306 10.5997 15.0034 10.5502 13.7213 9.37602C13.4332 9.1121 12.8825 10.9869 10.9528 9.92485C9.84421 10.8565 8.98497 11.7535 8.22329 13.044C7.48328 14.4349 6.70817 15.6702 6.64126 17.1807C6.60915 18.0637 7.29704 18.9888 8.22915 18.917C9.16076 19.0005 9.79525 18.0813 10.5006 17.6993L10.5856 18.6377C10.6828 19.5863 10.8279 20.5568 11.1393 21.459C11.616 23.0157 13.2948 24.0049 14.8834 23.7784C14.9926 23.7698 15.1628 23.7557 15.1725 23.7549C16.9248 23.5592 18.0743 22.0265 18.9665 20.6465C19.3881 20.018 19.7099 19.3145 20.0299 18.6456L20.1833 18.8028C20.5377 19.1984 20.8792 19.7672 21.4538 19.917C22.1452 20.133 22.9561 19.9581 23.3795 19.3282C24.1897 17.8124 23.7908 15.9829 23.319 14.4122C23.0284 13.51 22.6469 12.5839 21.9215 11.9444C22.0761 10.8499 21.4296 9.73796 20.5104 9.16508C19.727 9.79163 18.5348 9.78843 17.779 9.11821ZM16.2057 13.667C16.6784 13.0198 17.8313 13.2694 17.8825 14.0997C17.8486 14.935 17.4658 15.7669 17.5114 16.6329C17.4122 17.3559 17.5832 18.1682 17.2643 18.8291C17.0027 19.1947 16.4701 19.3014 16.0827 19.1065C15.2305 18.5826 15.6402 17.4451 15.6061 16.6192C15.6909 15.6226 15.759 14.575 16.2057 13.667ZM12.443 13.7022C13.1652 13.1972 14.1479 14.0622 13.8063 14.8565C13.4421 15.8602 13.6814 16.9569 13.6891 17.9747C13.5512 18.5751 12.9104 18.8937 12.36 18.6299C11.5577 18.1929 11.812 17.0943 11.6862 16.3301C11.7906 15.4453 11.7044 14.3227 12.443 13.7022Z" fill="#0a0a0a"/>
++</svg>
+
