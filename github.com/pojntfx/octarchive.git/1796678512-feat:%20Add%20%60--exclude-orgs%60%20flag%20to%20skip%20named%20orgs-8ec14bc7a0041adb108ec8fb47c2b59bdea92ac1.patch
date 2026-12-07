@@ -1,0 +1,110 @@
+From 8ec14bc7a0041adb108ec8fb47c2b59bdea92ac1 Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Mon, 07 Dec 2026 22:21:52 +0100
+Subject: [PATCH] feat: Add `--exclude-orgs` flag to skip named orgs
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/README.md b/README.md
+index 5ad24cdeb099453aa58653c59aa2bf5f05b17dea..b8f87140c2d1680c74cb723f77a7c9c2438dbbaa 100644
+--- a/README.md
++++ b/README.md
+@@ -198,6 +198,8 @@   -dry-run
+         Do everything except clone the repos
+   -dst string
+         Base directory to clone repos into (default "/home/pojntfx/.local/share/octarchive")
++  -exclude-orgs value
++        Comma-separated list of orgs to not clone
+   -exclude-private
+         Do not clone private repos
+   -fresh
+diff --git a/cmd/octarchive/main.go b/cmd/octarchive/main.go
+index 9c772fd285b4bfc52c9b9724cbf179a404026ddc..0234c12241fba21a41f77d1335a185ffa4165630 100644
+--- a/cmd/octarchive/main.go
++++ b/cmd/octarchive/main.go
+@@ -79,6 +79,19 @@ 	timestamp := flag.String("timestamp", strconv.FormatInt(time.Now().Unix(), 10), "Timestamp to use as the directory for this clone session")
+ 	fresh := flag.Bool("fresh", false, "Clear timestamp directory before starting to clone")
+ 	dryRun := flag.Bool("dry-run", false, "Do everything except clone the repos")
+ 	excludePrivate := flag.Bool("exclude-private", false, "Do not clone private repos")
++	excludeOrgs := map[string]struct{}{}
++	flag.Func("exclude-orgs", "Comma-separated list of orgs to not clone", func(value string) error {
++		for _, org := range strings.Split(value, ",") {
++			org = strings.TrimSpace(org)
++			if org == "" {
++				continue
++			}
++
++			excludeOrgs[strings.ToLower(org)] = struct{}{}
++		}
++
++		return nil
++	})
+ 	concurrency := flag.Int("concurrency", runtime.NumCPU(), "Maximum amount of repositories to clone concurrently")
+ 	shallow := flag.Bool("shallow", false, "Perform a shallow clone with depth=1 and only the main branch")
+ 	retries := flag.Int("retries", 3, "Maximum number of retry attempts for each clone operation")
+@@ -162,7 +175,7 @@ 	log.Debug("Got user", "user", login)
+ 
+ 	log.Info("Getting organizations for user")
+ 
+-	slugs := []string{login}
++	organizationSlugs := []string{}
+ 	if *orgs {
+ 		switch forgeType(*forgeKind) {
+ 		case forgeTypeGitHub:
+@@ -174,7 +187,7 @@ 					panic(err)
+ 				}
+ 
+ 				for _, organization := range organizations {
+-					slugs = append(slugs, organization.GetLogin())
++					organizationSlugs = append(organizationSlugs, organization.GetLogin())
+ 				}
+ 
+ 				if res.NextPage == 0 {
+@@ -192,7 +205,7 @@ 					panic(err)
+ 				}
+ 
+ 				for _, organization := range organizations {
+-					slugs = append(slugs, organization.UserName)
++					organizationSlugs = append(organizationSlugs, organization.UserName)
+ 				}
+ 
+ 				if res == nil || res.NextPage == 0 {
+@@ -204,11 +217,26 @@ 			}
+ 		}
+ 	}
+ 
++	if len(excludeOrgs) > 0 && !*orgs {
++		log.Warn("Ignoring --exclude-orgs because --orgs was not set")
++	}
++
++	slugs := []string{login}
++	for _, slug := range organizationSlugs {
++		if _, ok := excludeOrgs[strings.ToLower(slug)]; ok {
++			log.Info("Skipped org", "organization", slug)
++
++			continue
++		}
++
++		slugs = append(slugs, slug)
++	}
++
+ 	log.Debug("Got organizations for user", "organizations", slugs)
+ 
+-	allowedOwners := map[string]bool{}
++	allowedOwners := map[string]struct{}{}
+ 	for _, slug := range slugs {
+-		allowedOwners[strings.ToLower(slug)] = true
++		allowedOwners[strings.ToLower(slug)] = struct{}{}
+ 	}
+ 
+ 	var repos []repoInfo
+@@ -224,7 +252,7 @@
+ 			for _, repo := range myRepos {
+ 				username := repo.GetOwner().GetLogin()
+ 
+-				if !allowedOwners[strings.ToLower(username)] {
++				if _, ok := allowedOwners[strings.ToLower(username)]; !ok {
+ 					continue
+ 				}
+ 
+
