@@ -1,0 +1,62 @@
+From b8426fa0cdb9bd175fa549a614689fad2e08c68a Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Mon, 07 Dec 2026 22:04:59 +0100
+Subject: [PATCH] feat: Add `--dry-run` option for test
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/README.md b/README.md
+index b5c6f6e618aa71f4f143856ddd7810f799a67cef..c8abcc011ecc9edee05369af7f4ad18ceb03d885 100644
+--- a/README.md
++++ b/README.md
+@@ -194,6 +194,8 @@   -api string
+         GitHub/Forgejo API endpoint to use (can also be set using the FORGE_API env variable) (default "https://api.github.com/")
+   -concurrency int
+         Maximum amount of repositories to clone concurrently (default 24)
++  -dry-run
++        Do everything except clone the repos
+   -dst string
+         Base directory to clone repos into (default "/home/pojntfx/.local/share/octarchive")
+   -fresh
+diff --git a/cmd/octarchive/main.go b/cmd/octarchive/main.go
+index 3008b5ee2abf0559383119a146105d74f58afbf3..0cc9c3019eafeda8089c82ce2d8a2e67319ba3d4 100644
+--- a/cmd/octarchive/main.go
++++ b/cmd/octarchive/main.go
+@@ -78,6 +78,7 @@ 	token := flag.String("token", "", "GitHub/Forgejo API access token (can also be set using the FORGE_TOKEN env variable)")
+ 	dst := flag.String("dst", filepath.Join(xdg.DataHome, "octarchive"), "Base directory to clone repos into")
+ 	timestamp := flag.String("timestamp", strconv.FormatInt(time.Now().Unix(), 10), "Timestamp to use as the directory for this clone session")
+ 	fresh := flag.Bool("fresh", false, "Clear timestamp directory before starting to clone")
++	dryRun := flag.Bool("dry-run", false, "Do everything except clone the repos")
+ 	concurrency := flag.Int("concurrency", runtime.NumCPU(), "Maximum amount of repositories to clone concurrently")
+ 	shallow := flag.Bool("shallow", false, "Perform a shallow clone with depth=1 and only the main branch")
+ 	retries := flag.Int("retries", 3, "Maximum number of retry attempts for each clone operation")
+@@ -281,7 +282,11 @@ 			BarEnd:        "]",
+ 		}),
+ 	)
+ 
+-	if *fresh {
++	if *dryRun {
++		log.Info("Dry run, not cloning repos", "repos", len(repos))
++	}
++
++	if *fresh && !*dryRun {
+ 		if err := os.RemoveAll(filepath.Join(*dst, hostname, *timestamp)); err != nil {
+ 			panic(err)
+ 		}
+@@ -296,9 +301,13 @@ 			defer bar.Add(1)
+ 
+ 			log := log.With("cloneURL", repo.cloneURL, "filePath", repo.filePath)
+ 
+-			log.Info("Cloning repo")
+-
+ 			bar.RenderBlank()
++
++			if *dryRun {
++				return nil
++			}
++
++			log.Info("Cloning repo")
+ 
+ 			opts := &git.CloneOptions{
+ 				Progress: func() io.Writer {
+
