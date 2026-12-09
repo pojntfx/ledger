@@ -1,0 +1,100 @@
+From 95161c44d5d911644e091ee27499369728e349b7 Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Wed, 09 Dec 2026 23:53:18 +0100
+Subject: [PATCH] feat: Turn machine audio into a switch
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/assets/resources/machine-settings-dialog.blp b/assets/resources/machine-settings-dialog.blp
+index cdfec165ce1aa5090c9540c1b74c8aeab6fbc784..cc78fb5d422978fd8d4d3db28b4b3ab04091dc8e 100644
+--- a/assets/resources/machine-settings-dialog.blp
++++ b/assets/resources/machine-settings-dialog.blp
+@@ -160,9 +160,8 @@           title: _("Graphics");
+           enable-search: false;
+         }
+ 
+-        Adw.ComboRow audio_row {
++        Adw.SwitchRow audio_row {
+           title: _("Audio");
+-          enable-search: false;
+         }
+       }
+ 
+diff --git a/internal/components/machine_settings_dialog.go b/internal/components/machine_settings_dialog.go
+index b98f6ff202616cb58ebaf91f0012e5f60b2d82e6..5ac4597d9bf465475d211ba15bcbb6895fe9d1b6 100644
+--- a/internal/components/machine_settings_dialog.go
++++ b/internal/components/machine_settings_dialog.go
+@@ -40,13 +40,6 @@ 		{label: L("Off"), value: "none"},
+ 	}
+ }
+ 
+-func machineAudioChoices() []machineChoice {
+-	return []machineChoice{
+-		{label: L("Off"), value: "none"},
+-		{label: L("On"), value: "hda"},
+-	}
+-}
+-
+ type MachineSettingsDialog struct {
+ 	adw.Dialog
+ 
+@@ -75,7 +68,7 @@ 	diskRow              *adw.SpinRow
+ 	diskWarningButton    *gtk.MenuButton
+ 	displayRow           *adw.ComboRow
+ 	graphicsRow          *adw.ComboRow
+-	audioRow             *adw.ComboRow
++	audioRow             *adw.SwitchRow
+ 	secureBootRow        *adw.SwitchRow
+ 	ownNetworkAddressRow *adw.SwitchRow
+ 	hostNetworkAccessRow *adw.SwitchRow
+@@ -98,7 +91,6 @@ 	dialog.onUpdated = onUpdated
+ 
+ 	setMachineChoiceModel(dialog.displayRow, machineDisplayChoices())
+ 	setMachineChoiceModel(dialog.graphicsRow, machineGraphicsChoices())
+-	setMachineChoiceModel(dialog.audioRow, machineAudioChoices())
+ 
+ 	onSave := func(gtk.Button) {
+ 		name := strings.TrimSpace(dialog.nameRow.GetText())
+@@ -123,7 +115,7 @@ 			MemoryGiB:   int(dialog.memoryRow.GetValue()),
+ 			DiskGiB:     int(dialog.diskRow.GetValue()),
+ 			Display:     state.MachineDisplay(selectedMachineChoice(dialog.displayRow, machineDisplayChoices())),
+ 			GPU:         state.MachineGPU(selectedMachineChoice(dialog.graphicsRow, machineGraphicsChoices())),
+-			Audio:       state.MachineAudio(selectedMachineChoice(dialog.audioRow, machineAudioChoices())),
++			Audio:       selectedMachineAudio(dialog.audioRow),
+ 			NetLAN:      lanNetwork,
+ 			NetFallback: fallbackNetwork,
+ 			SecureBoot:  dialog.secureBootRow.GetActive(),
+@@ -194,7 +186,7 @@ 	d.memoryRow.SetValue(float64(info.MemoryGiB))
+ 	d.diskRow.SetValue(float64(info.DiskGiB))
+ 	d.displayRow.SetSelected(machineChoiceIndex(machineDisplayChoices(), string(info.Display)))
+ 	d.graphicsRow.SetSelected(machineChoiceIndex(machineGraphicsChoices(), string(info.GPU)))
+-	d.audioRow.SetSelected(machineChoiceIndex(machineAudioChoices(), string(info.Audio)))
++	d.audioRow.SetActive(info.Audio == state.MachineAudioHDA)
+ 	d.secureBootRow.SetActive(info.SecureBoot)
+ 	d.ownNetworkAddressRow.SetActive(info.NetLAN != state.MachineNetworkOff)
+ 	d.hostNetworkAccessRow.SetActive(info.NetFallback != state.MachineNetworkOff)
+@@ -266,6 +258,14 @@
+ 	return 0
+ }
+ 
++func selectedMachineAudio(row *adw.SwitchRow) state.MachineAudio {
++	if row.GetActive() {
++		return state.MachineAudioHDA
++	}
++
++	return state.MachineAudioNone
++}
++
+ func selectedMachineChoice(row *adw.ComboRow, choices []machineChoice) string {
+ 	selected := row.GetSelected()
+ 	if int(selected) >= len(choices) {
+@@ -320,7 +320,7 @@ 				diskRow              adw.SpinRow
+ 				diskWarningButton    gtk.MenuButton
+ 				displayRow           adw.ComboRow
+ 				graphicsRow          adw.ComboRow
+-				audioRow             adw.ComboRow
++				audioRow             adw.SwitchRow
+ 				secureBootRow        adw.SwitchRow
+ 				ownNetworkAddressRow adw.SwitchRow
+ 				hostNetworkAccessRow adw.SwitchRow
+
