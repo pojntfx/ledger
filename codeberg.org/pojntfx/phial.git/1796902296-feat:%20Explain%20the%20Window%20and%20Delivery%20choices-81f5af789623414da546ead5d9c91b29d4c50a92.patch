@@ -1,0 +1,138 @@
+From 81f5af789623414da546ead5d9c91b29d4c50a92 Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Thu, 10 Dec 2026 12:31:36 +0100
+Subject: [PATCH] feat: Explain the Window and Delivery choices
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/assets/resources/add-token-dialog.blp b/assets/resources/add-token-dialog.blp
+index c66fff640fac58190564d6dfefb97b3977a0bc26..f8a4d42e9cc465a4f4ef2092e00bb6a3ad4347b5 100644
+--- a/assets/resources/add-token-dialog.blp
++++ b/assets/resources/add-token-dialog.blp
+@@ -78,12 +78,6 @@         }
+ 
+         Adw.ComboRow delivery_row {
+           title: _("Delivery");
+-          model: StringList {
+-            strings [
+-              _("Environment file"),
+-              _("Proxy"),
+-            ]
+-          };
+         }
+ 
+         Adw.EntryRow upstream_row {
+diff --git a/assets/resources/guest-applications-dialog.blp b/assets/resources/guest-applications-dialog.blp
+index 9e257cef50f467fe5c4b126c3056df41a21a5e51..9aadc2455c7b96a7f8a1cb7ca43f097e6c7f2886 100644
+--- a/assets/resources/guest-applications-dialog.blp
++++ b/assets/resources/guest-applications-dialog.blp
+@@ -40,12 +40,6 @@     content: Adw.PreferencesPage {
+       Adw.PreferencesGroup {
+         Adw.ComboRow destination_row {
+           title: _("Window");
+-          model: StringList {
+-            strings [
+-              _("This Host"),
+-              _("Remote Desktop"),
+-            ]
+-          };
+         }
+       }
+ 
+diff --git a/internal/components/add_token_dialog.go b/internal/components/add_token_dialog.go
+index 307c6ff4d5549d7d15a20a9b10fef240d36794f1..982708f9806a317e00cb5dda6a6e74fb9c2c8bd4 100644
+--- a/internal/components/add_token_dialog.go
++++ b/internal/components/add_token_dialog.go
+@@ -28,12 +28,13 @@ 	ctx   context.Context
+ 	store *state.Store
+ 	log   *slog.Logger
+ 
+-	title         *adw.WindowTitle
+-	confirmButton *gtk.Button
+-	nameRow       *adw.EntryRow
+-	valueRow      *adw.PasswordEntryRow
+-	deliveryRow   *adw.ComboRow
+-	upstreamRow   *adw.EntryRow
++	title           *adw.WindowTitle
++	confirmButton   *gtk.Button
++	nameRow         *adw.EntryRow
++	valueRow        *adw.PasswordEntryRow
++	deliveryRow     *adw.ComboRow
++	deliveryFactory *gtk.SignalListItemFactory
++	upstreamRow     *adw.EntryRow
+ 
+ 	nameErrorButton     *gtk.MenuButton
+ 	valueErrorButton    *gtk.MenuButton
+@@ -59,6 +60,22 @@ 	dialog := (*AddTokenDialog)(unsafe.Pointer(obj.GetData(dataKeyGoInstance)))
+ 	dialog.ctx = ctx
+ 	dialog.store = store
+ 	dialog.log = log
++	dialog.deliveryRow.SetModel(gtk.NewStringList([]string{L("Environment file"), L("Proxy")}))
++
++	deliveryFactory, deliveryCallbacks := newSubtitleListFactory(func(item *gtk.ListItem, title *gtk.Label, subtitle *gtk.Label) {
++		if item.GetPosition() == 0 {
++			title.SetText(L("Environment file"))
++			subtitle.SetText(L("Guest can read the value. Most apps support this."))
++
++			return
++		}
++
++		title.SetText(L("Proxy"))
++		subtitle.SetText(L("Guest can use the value through the proxy without reading it. Fewer apps support this."))
++	})
++	dialog.deliveryFactory = deliveryFactory
++	dialog.callbacks = append(dialog.callbacks, deliveryCallbacks...)
++	dialog.deliveryRow.SetListFactory(&dialog.deliveryFactory.ListItemFactory)
+ 
+ 	onConfirm := func(gtk.Button) {
+ 		draft := dialog.draft()
+diff --git a/internal/components/guest_applications_dialog.go b/internal/components/guest_applications_dialog.go
+index ed48aacf6229d87590e4cbbaeef745f694711885..12686f612213ee1e711d72fb3be2ab10fa44d59d 100644
+--- a/internal/components/guest_applications_dialog.go
++++ b/internal/components/guest_applications_dialog.go
+@@ -68,13 +68,14 @@ 	store    *state.Store
+ 	log      *slog.Logger
+ 	onNotice func(string)
+ 
+-	title             *adw.WindowTitle
+-	searchButton      *gtk.ToggleButton
+-	searchEntry       *gtk.SearchEntry
+-	destinationRow    *adw.ComboRow
+-	applicationsGroup *adw.PreferencesGroup
+-	commandRow        *adw.EntryRow
+-	runCommandRow     *adw.ButtonRow
++	title              *adw.WindowTitle
++	searchButton       *gtk.ToggleButton
++	searchEntry        *gtk.SearchEntry
++	destinationRow     *adw.ComboRow
++	destinationFactory *gtk.SignalListItemFactory
++	applicationsGroup  *adw.PreferencesGroup
++	commandRow         *adw.EntryRow
++	runCommandRow      *adw.ButtonRow
+ 
+ 	callbacks    []interface{}
+ 	rowCallbacks []interface{}
+@@ -92,6 +93,22 @@ 	dialog.store = store
+ 	dialog.log = log
+ 	dialog.onNotice = onNotice
+ 	dialog.rowCallbacks = []interface{}{}
++	dialog.destinationRow.SetModel(gtk.NewStringList([]string{L("This Host"), L("Remote Desktop")}))
++
++	destinationFactory, destinationCallbacks := newSubtitleListFactory(func(item *gtk.ListItem, title *gtk.Label, subtitle *gtk.Label) {
++		if item.GetPosition() == 0 {
++			title.SetText(L("This Host"))
++			subtitle.SetText(L("Windows open on the host and integrate with the desktop."))
++
++			return
++		}
++
++		title.SetText(L("Remote Desktop"))
++		subtitle.SetText(L("Windows open on the guest machine's virtual display."))
++	})
++	dialog.destinationFactory = destinationFactory
++	dialog.callbacks = append(dialog.callbacks, destinationCallbacks...)
++	dialog.destinationRow.SetListFactory(&dialog.destinationFactory.ListItemFactory)
+ 
+ 	onSearchChanged := func(gtk.SearchEntry) {
+ 		dialog.populateApplications()
+
