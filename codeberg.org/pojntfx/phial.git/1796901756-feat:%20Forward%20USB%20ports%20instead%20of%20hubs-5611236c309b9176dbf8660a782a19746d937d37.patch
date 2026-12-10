@@ -1,0 +1,1035 @@
+From 5611236c309b9176dbf8660a782a19746d937d37 Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Thu, 10 Dec 2026 12:22:36 +0100
+Subject: [PATCH] feat: Forward USB ports instead of hubs
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/assets/resources/machine-page.blp b/assets/resources/machine-page.blp
+index 50ac3d58d7ac9f2345d63d68a1a3c4313accb309..8d60bdcaf64b79fce0c5836ec6896cd59f37df0c 100644
+--- a/assets/resources/machine-page.blp
++++ b/assets/resources/machine-page.blp
+@@ -381,12 +381,8 @@           Adw.PreferencesGroup shared_folders_group {
+             title: _("Shared Folders");
+           }
+ 
+-          Adw.PreferencesGroup usb_devices_group {
+-            title: _("USB Devices");
+-          }
+-
+-          Adw.PreferencesGroup usb_hubs_group {
+-            title: _("USB Hubs");
++          Adw.PreferencesGroup usb_group {
++            title: _("USB Devices and Ports");
+           }
+         };
+       };
+diff --git a/assets/resources/usb-dialog.blp b/assets/resources/usb-dialog.blp
+index b6dd28b5fffeeeff92c05bf52a3f5137cc27b603..530304ba74d4969dff33aaba1cf0740942919d20 100644
+--- a/assets/resources/usb-dialog.blp
++++ b/assets/resources/usb-dialog.blp
+@@ -2,7 +2,7 @@ using Gtk 4.0;
+ using Adw 1;
+ 
+ template $PhialUSBDialog: Adw.Dialog {
+-  title: _("Add USB Device");
++  title: _("Add USB");
+   content-width: 360;
+   content-height: -1;
+   follows-content-size: false;
+@@ -34,6 +34,13 @@       }
+     }
+ 
+     content: Adw.PreferencesPage {
++      Adw.PreferencesGroup {
++        Adw.ComboRow mode_row {
++          title: _("_Mode");
++          use-underline: true;
++        }
++      }
++
+       Adw.PreferencesGroup {
+         Adw.ComboRow choice_row {
+           title: _("_Device");
+diff --git a/internal/components/machine_page.go b/internal/components/machine_page.go
+index e7942a6e57dcdaf8addae7fb69d303f627ddba3f..d7a76963fab79f91dc056c3bb0ddbf7fec0e69f1 100644
+--- a/internal/components/machine_page.go
++++ b/internal/components/machine_page.go
+@@ -97,11 +97,10 @@ 	OnRemoteDesktop     func(name string)
+ 	OnSerialConsole     func(name string)
+ 	OnSSH               func(name string)
+ 	OnShareFolder       func(name string)
+-	OnAddUSBDevice      func(name string)
+-	OnAddUSBHub         func(name string)
++	OnAddUSB            func(name string)
+ 	OnRemoveShare       func(name string, mount string)
+ 	OnRemoveUSBDevice   func(name string, id string)
+-	OnRemoveUSBHub      func(name string, address string)
++	OnRemoveUSBPort     func(name string, address string, port string)
+ 	OnViewGrants        func(name string)
+ 	GrantCount          func(name string) int
+ }
+@@ -148,8 +147,7 @@ 	sshRow               *adw.ActionRow
+ 
+ 	viewGrantsRow      *adw.ActionRow
+ 	sharedFoldersGroup *adw.PreferencesGroup
+-	usbDevicesGroup    *adw.PreferencesGroup
+-	usbHubsGroup       *adw.PreferencesGroup
++	usbGroup           *adw.PreferencesGroup
+ 
+ 	callbacks       []interface{}
+ 	accessCallbacks []interface{}
+@@ -398,8 +396,7 @@ 	p.serialConsoleRow.SetSensitive(actions.OpenSerialConsole)
+ 	p.sshRow.SetSensitive(actions.OpenSSH)
+ 
+ 	p.refreshSharedFolders(info.Shares, actions.AddShare, actions.RemoveShare)
+-	p.refreshUSBDevices(info.Devices, actions.AddUSBDevice, actions.RemoveUSBDevice)
+-	p.refreshUSBHubs(info.Hubs, actions.AddUSBHub, actions.RemoveUSBHub)
++	p.refreshUSB(info.Devices, info.Ports, actions.AddUSBDevice || actions.AddUSBPort, actions.RemoveUSBDevice, actions.RemoveUSBPort)
+ }
+ 
+ func (p *MachinePage) refreshSharedFolders(shares []state.SharedFolder, addable bool, removable bool) {
+@@ -435,8 +432,8 @@ 		},
+ 	})
+ }
+ 
+-func (p *MachinePage) refreshUSBDevices(devices []state.USBDevice, addable bool, removable bool) {
+-	rows := make([]machineAccessRow, 0, len(devices))
++func (p *MachinePage) refreshUSB(devices []state.USBDevice, ports []state.USBPort, addable bool, removeDevice bool, removePort bool) {
++	rows := make([]machineAccessRow, 0, len(devices)+len(ports))
+ 	for _, device := range devices {
+ 		id := device.ID
+ 		title := device.Name
+@@ -454,7 +451,7 @@ 		rows = append(rows, machineAccessRow{
+ 			title:         title,
+ 			subtitle:      subtitle,
+ 			removeTooltip: L("Remove USB Device"),
+-			sensitive:     removable,
++			sensitive:     removeDevice,
+ 			onRemove: func() {
+ 				if p.actions.OnRemoveUSBDevice != nil {
+ 					p.actions.OnRemoveUSBDevice(p.machineName, id)
+@@ -462,43 +459,33 @@ 				}
+ 			},
+ 		})
+ 	}
+-
+-	p.refreshMachineAccessGroup(p.usbDevicesGroup, rows, L("No USB Devices"), machineAccessRow{
+-		title:     L("_Add USB Device..."),
+-		startIcon: "list-add-symbolic",
+-		sensitive: addable,
+-		onActivate: func() {
+-			if p.actions.OnAddUSBDevice != nil {
+-				p.actions.OnAddUSBDevice(p.machineName)
+-			}
+-		},
+-	})
+-}
+-
+-func (p *MachinePage) refreshUSBHubs(hubs []state.USBHub, addable bool, removable bool) {
+-	rows := make([]machineAccessRow, 0, len(hubs))
+-	for _, hub := range hubs {
+-		address := hub.Address
++	for _, port := range ports {
++		address := port.Address
++		portNumber := port.Port
++		subtitle := fmt.Sprintf(L("Port %s"), port.Port)
++		if !port.Present {
++			subtitle += ", " + L("Not present")
++		}
+ 		rows = append(rows, machineAccessRow{
+-			title:         hub.Name,
+-			subtitle:      hub.Address,
+-			removeTooltip: L("Remove USB Hub"),
+-			sensitive:     removable,
++			title:         port.Name,
++			subtitle:      subtitle,
++			removeTooltip: L("Remove USB Port"),
++			sensitive:     removePort,
+ 			onRemove: func() {
+-				if p.actions.OnRemoveUSBHub != nil {
+-					p.actions.OnRemoveUSBHub(p.machineName, address)
++				if p.actions.OnRemoveUSBPort != nil {
++					p.actions.OnRemoveUSBPort(p.machineName, address, portNumber)
+ 				}
+ 			},
+ 		})
+ 	}
+ 
+-	p.refreshMachineAccessGroup(p.usbHubsGroup, rows, L("No USB Hubs"), machineAccessRow{
+-		title:     L("Add US_B Hub..."),
++	p.refreshMachineAccessGroup(p.usbGroup, rows, L("No USB Devices or Ports"), machineAccessRow{
++		title:     L("Add US_B Device or Port..."),
+ 		startIcon: "list-add-symbolic",
+ 		sensitive: addable,
+ 		onActivate: func() {
+-			if p.actions.OnAddUSBHub != nil {
+-				p.actions.OnAddUSBHub(p.machineName)
++			if p.actions.OnAddUSB != nil {
++				p.actions.OnAddUSB(p.machineName)
+ 			}
+ 		},
+ 	})
+@@ -950,8 +937,7 @@ 		typeClass.BindTemplateChildFull("serial_console_row", false, 0)
+ 		typeClass.BindTemplateChildFull("ssh_row", false, 0)
+ 		typeClass.BindTemplateChildFull("view_grants_row", false, 0)
+ 		typeClass.BindTemplateChildFull("shared_folders_group", false, 0)
+-		typeClass.BindTemplateChildFull("usb_devices_group", false, 0)
+-		typeClass.BindTemplateChildFull("usb_hubs_group", false, 0)
++		typeClass.BindTemplateChildFull("usb_group", false, 0)
+ 
+ 		objClass := (*gobject.ObjectClass)(unsafe.Pointer(tc))
+ 
+@@ -993,8 +979,7 @@ 				serialConsoleRow     adw.ActionRow
+ 				sshRow               adw.ActionRow
+ 				viewGrantsRow        adw.ActionRow
+ 				sharedFoldersGroup   adw.PreferencesGroup
+-				usbDevicesGroup      adw.PreferencesGroup
+-				usbHubsGroup         adw.PreferencesGroup
++				usbGroup             adw.PreferencesGroup
+ 			)
+ 
+ 			parent.Widget.GetTemplateChild(
+@@ -1111,12 +1096,8 @@ 				"shared_folders_group",
+ 			).Cast(&sharedFoldersGroup)
+ 			parent.Widget.GetTemplateChild(
+ 				gTypeMachinePage,
+-				"usb_devices_group",
+-			).Cast(&usbDevicesGroup)
+-			parent.Widget.GetTemplateChild(
+-				gTypeMachinePage,
+-				"usb_hubs_group",
+-			).Cast(&usbHubsGroup)
++				"usb_group",
++			).Cast(&usbGroup)
+ 
+ 			p := &MachinePage{
+ 				NavigationPage: parent,
+@@ -1151,8 +1132,7 @@ 				sshRow:               &sshRow,
+ 				viewGrantsRow:        &viewGrantsRow,
+ 
+ 				sharedFoldersGroup: &sharedFoldersGroup,
+-				usbDevicesGroup:    &usbDevicesGroup,
+-				usbHubsGroup:       &usbHubsGroup,
++				usbGroup:           &usbGroup,
+ 
+ 				callbacks:       []interface{}{},
+ 				accessCallbacks: []interface{}{},
+diff --git a/internal/components/main_window.go b/internal/components/main_window.go
+index b82449fdf61475e987b17c69cbf83e917fdef784..9c2054ebe6b7e6cc5fe9e8c9dccbfbd452e825bb 100644
+--- a/internal/components/main_window.go
++++ b/internal/components/main_window.go
+@@ -624,12 +624,12 @@ 		},
+ 	)
+ }
+ 
+-func (w *MainWindow) confirmRemoveUSBHub(name string, address string) {
+-	hubName := address
++func (w *MainWindow) confirmRemoveUSBPort(name string, address string, port string) {
++	portName := port
+ 	if info, ok := w.machineInfo(name); ok {
+-		for _, hub := range info.Hubs {
+-			if hub.Address == address {
+-				hubName = hub.Name
++		for _, current := range info.Ports {
++			if current.Address == address && current.Port == port {
++				portName = fmt.Sprintf("%s, port %s", current.Name, current.Port)
+ 
+ 				break
+ 			}
+@@ -637,13 +637,13 @@ 		}
+ 	}
+ 
+ 	w.confirmRemoval(
+-		L("Remove USB Hub?"),
+-		fmt.Sprintf(L("This removes %s from %s."), hubName, name),
++		L("Remove USB Port?"),
++		fmt.Sprintf(L("This removes %s from %s."), portName, name),
+ 		L("_Remove"),
+-		L("Could not remove USB hub"),
+-		L("USB hub removed"),
++		L("Could not remove USB port"),
++		L("USB port removed"),
+ 		func() error {
+-			return w.store.RemoveUSBHub(w.ctx, name, address)
++			return w.store.RemoveUSBPort(w.ctx, name, address, port)
+ 		},
+ 	)
+ }
+@@ -841,11 +841,8 @@ 					},
+ 					OnShareFolder: func(name string) {
+ 						w.shareFolderDialog.Open(name)
+ 					},
+-					OnAddUSBDevice: func(name string) {
+-						w.usbDialog.OpenDevices(name, &w.ApplicationWindow.Widget)
+-					},
+-					OnAddUSBHub: func(name string) {
+-						w.usbDialog.OpenHubs(name, &w.ApplicationWindow.Widget)
++					OnAddUSB: func(name string) {
++						w.usbDialog.Open(name, &w.ApplicationWindow.Widget)
+ 					},
+ 					OnRemoveShare: func(name string, mount string) {
+ 						w.confirmRemoveShare(name, mount)
+@@ -853,8 +850,8 @@ 					},
+ 					OnRemoveUSBDevice: func(name string, id string) {
+ 						w.confirmRemoveUSBDevice(name, id)
+ 					},
+-					OnRemoveUSBHub: func(name string, address string) {
+-						w.confirmRemoveUSBHub(name, address)
++					OnRemoveUSBPort: func(name string, address string, port string) {
++						w.confirmRemoveUSBPort(name, address, port)
+ 					},
+ 					OnViewGrants: func(name string) {
+ 						w.openMachineGrants(name)
+diff --git a/internal/components/usb_dialog.go b/internal/components/usb_dialog.go
+index a237e9a841fb57786c4e23b5913a681f2ef6ce95..bfcf81e44054fc3d1aecdb45d0f0263d22a8f8ba 100644
+--- a/internal/components/usb_dialog.go
++++ b/internal/components/usb_dialog.go
+@@ -14,11 +14,17 @@ 	"codeberg.org/puregotk/puregotk/v4/adw"
+ 	"codeberg.org/puregotk/puregotk/v4/glib"
+ 	"codeberg.org/puregotk/puregotk/v4/gobject"
+ 	"codeberg.org/puregotk/puregotk/v4/gtk"
++	"codeberg.org/puregotk/puregotk/v4/pango"
+ 	. "github.com/pojntfx/go-gettext/pkg/i18n"
+ )
+ 
+ var gTypeUSBDialog gobject.Type
+ 
++const (
++	usbDialogModeDevice = "device"
++	usbDialogModePort   = "port"
++)
++
+ type USBDialog struct {
+ 	adw.Dialog
+ 
+@@ -28,10 +34,13 @@ 	log      *slog.Logger
+ 	onNotice func(string)
+ 
+ 	machineName string
+-	addingHub   bool
++	mode        string
+ 	devices     []state.USBDevice
+-	hubs        []state.USBHub
++	ports       []state.USBPort
+ 	title       *adw.WindowTitle
++	modeRow     *adw.ComboRow
++	modeFactory *gtk.SignalListItemFactory
++	listFactory *gtk.SignalListItemFactory
+ 	choiceRow   *adw.ComboRow
+ 	manualGroup *adw.PreferencesGroup
+ 	deviceIDRow *adw.EntryRow
+@@ -52,6 +61,64 @@ 	dialog.ctx = ctx
+ 	dialog.store = store
+ 	dialog.log = log
+ 	dialog.onNotice = onNotice
++	dialog.modeRow.SetModel(gtk.NewStringList([]string{L("Device"), L("Port")}))
++	dialog.modeRow.SetSelected(0)
++	modeFactory, modeCallbacks := newSubtitleListFactory(func(item *gtk.ListItem, title *gtk.Label, subtitle *gtk.Label) {
++		if item.GetPosition() == 0 {
++			title.SetText(L("Device"))
++			subtitle.SetText(L("Device is forwarded on whichever port it uses."))
++
++			return
++		}
++
++		title.SetText(L("Port"))
++		subtitle.SetText(L("Port is forwarded for whichever device is attached."))
++	})
++	dialog.modeFactory = modeFactory
++	dialog.callbacks = append(dialog.callbacks, modeCallbacks...)
++	dialog.modeRow.SetListFactory(&dialog.modeFactory.ListItemFactory)
++
++	listFactory, listCallbacks := newSubtitleListFactory(func(item *gtk.ListItem, title *gtk.Label, subtitle *gtk.Label) {
++		position := int(item.GetPosition())
++		if dialog.mode == usbDialogModePort {
++			if position < 0 || position >= len(dialog.ports) {
++				return
++			}
++
++			port := dialog.ports[position]
++			title.SetText(fmt.Sprintf("%s, port %s", port.Name, port.Port))
++			if port.Device == "" {
++				subtitle.SetText(L("Not present"))
++
++				return
++			}
++			subtitle.SetText(port.Device)
++
++			return
++		}
++
++		if position < 0 || position >= len(dialog.devices) {
++			return
++		}
++
++		device := dialog.devices[position]
++		title.SetText(device.Name)
++		subtitle.SetText(device.ID)
++	})
++	dialog.listFactory = listFactory
++	dialog.callbacks = append(dialog.callbacks, listCallbacks...)
++	dialog.choiceRow.SetListFactory(&dialog.listFactory.ListItemFactory)
++
++	onModeChanged := func(gobject.Object, uintptr) {
++		if dialog.modeRow.GetSelected() == 1 {
++			dialog.setMode(usbDialogModePort)
++
++			return
++		}
++		dialog.setMode(usbDialogModeDevice)
++	}
++	dialog.callbacks = append(dialog.callbacks, &onModeChanged)
++	dialog.modeRow.ConnectNotify(&onModeChanged)
+ 
+ 	onChoiceChanged := func(gobject.Object, uintptr) {
+ 		dialog.validate()
+@@ -66,11 +133,7 @@ 	dialog.callbacks = append(dialog.callbacks, &onDeviceIDChanged)
+ 	dialog.deviceIDRow.Object.ConnectSignal("changed", &onDeviceIDChanged)
+ 
+ 	onAdd := func(gtk.Button) {
+-		if dialog.addingHub {
+-			dialog.addHub()
+-		} else {
+-			dialog.addDevice()
+-		}
++		dialog.add()
+ 	}
+ 	dialog.callbacks = append(dialog.callbacks, &onAdd)
+ 	dialog.addButton.ConnectClicked(&onAdd)
+@@ -78,46 +141,43 @@
+ 	return v
+ }
+ 
+-func (d *USBDialog) OpenDevices(machineName string, parent *gtk.Widget) {
++func (d *USBDialog) Open(machineName string, parent *gtk.Widget) {
+ 	d.machineName = machineName
+-	d.addingHub = false
+-	d.Dialog.SetTitle(L("Add USB Device"))
+-	d.title.SetTitle(L("Add USB Device"))
+-	d.title.SetSubtitle(machineName)
+-	d.choiceRow.SetTitle(L("_Device"))
+-	d.manualGroup.SetVisible(true)
+ 	d.deviceIDRow.SetText("")
+ 	d.devices = d.store.AvailableUSBDevices()
+-	d.hubs = nil
+-
+-	labels := make([]string, 0, len(d.devices))
+-	for _, device := range d.devices {
+-		labels = append(labels, fmt.Sprintf("%s (%s)", device.Name, device.ID))
+-	}
+-	d.setChoices(labels, L("No USB Devices Attached"))
++	d.ports = d.store.AvailableUSBPorts()
++	d.Dialog.SetTitle(L("Add USB"))
++	d.title.SetTitle(L("Add USB"))
++	d.title.SetSubtitle(machineName)
++	d.modeRow.SetSelected(0)
++	d.setMode(usbDialogModeDevice)
+ 	d.Dialog.SetContentHeight(-1)
+ 	d.Present(parent)
+ }
+ 
+-func (d *USBDialog) OpenHubs(machineName string, parent *gtk.Widget) {
+-	d.machineName = machineName
+-	d.addingHub = true
+-	d.Dialog.SetTitle(L("Add USB Hub"))
+-	d.title.SetTitle(L("Add USB Hub"))
+-	d.title.SetSubtitle(machineName)
+-	d.choiceRow.SetTitle(L("_Hub"))
+-	d.manualGroup.SetVisible(false)
+-	d.deviceIDRow.SetText("")
+-	d.hubs = d.store.AvailableUSBHubs()
+-	d.devices = nil
++func (d *USBDialog) setMode(mode string) {
++	d.mode = mode
++	d.manualGroup.SetVisible(mode == usbDialogModeDevice)
+ 
+-	labels := make([]string, 0, len(d.hubs))
+-	for _, hub := range d.hubs {
+-		labels = append(labels, fmt.Sprintf("%s (%s)", hub.Name, hub.Address))
++	if mode == usbDialogModePort {
++		d.choiceRow.SetTitle(L("_Port"))
++
++		labels := make([]string, 0, len(d.ports))
++		for _, port := range d.ports {
++			labels = append(labels, fmt.Sprintf("%s, port %s", port.Name, port.Port))
++		}
++		d.setChoices(labels, L("No USB Ports Available"))
++
++		return
+ 	}
+-	d.setChoices(labels, L("No USB Hubs Available"))
+-	d.Dialog.SetContentHeight(-1)
+-	d.Present(parent)
++
++	d.choiceRow.SetTitle(L("_Device"))
++
++	labels := make([]string, 0, len(d.devices))
++	for _, device := range d.devices {
++		labels = append(labels, fmt.Sprintf("%s (%s)", device.Name, device.ID))
++	}
++	d.setChoices(labels, L("No USB Devices Attached"))
+ }
+ 
+ func (d *USBDialog) setChoices(labels []string, emptyLabel string) {
+@@ -133,18 +193,30 @@ 	d.validate()
+ }
+ 
+ func (d *USBDialog) validate() {
+-	if !d.addingHub && strings.TrimSpace(d.deviceIDRow.GetText()) != "" {
++	selected := int(d.choiceRow.GetSelected())
++
++	if d.mode == usbDialogModePort {
++		d.addButton.SetSensitive(selected >= 0 && selected < len(d.ports))
++
++		return
++	}
++
++	if strings.TrimSpace(d.deviceIDRow.GetText()) != "" {
+ 		d.addButton.SetSensitive(true)
+ 
+ 		return
+ 	}
+ 
+-	selected := int(d.choiceRow.GetSelected())
+-	available := selected >= 0 && selected < len(d.devices)
+-	if d.addingHub {
+-		available = selected >= 0 && selected < len(d.hubs)
++	d.addButton.SetSensitive(selected >= 0 && selected < len(d.devices))
++}
++
++func (d *USBDialog) add() {
++	if d.mode == usbDialogModePort {
++		d.addPort()
++
++		return
+ 	}
+-	d.addButton.SetSensitive(available)
++	d.addDevice()
+ }
+ 
+ func (d *USBDialog) addDevice() {
+@@ -168,18 +240,18 @@ 	d.notify(L("USB device added"))
+ 	d.Close()
+ }
+ 
+-func (d *USBDialog) addHub() {
++func (d *USBDialog) addPort() {
+ 	selected := int(d.choiceRow.GetSelected())
+-	if selected < 0 || selected >= len(d.hubs) {
++	if selected < 0 || selected >= len(d.ports) {
+ 		return
+ 	}
+ 
+-	if err := d.store.AddUSBHub(d.ctx, d.machineName, d.hubs[selected]); err != nil {
+-		d.reportError(L("Could not add USB hub"), err)
++	if err := d.store.AddUSBPort(d.ctx, d.machineName, d.ports[selected]); err != nil {
++		d.reportError(L("Could not add USB port"), err)
+ 
+ 		return
+ 	}
+-	d.notify(L("USB hub added"))
++	d.notify(L("USB port added"))
+ 	d.Close()
+ }
+ 
+@@ -194,11 +266,69 @@ 	d.log.Error(message, "err", err)
+ 	d.notify(message)
+ }
+ 
++func newSubtitleListFactory(bind func(item *gtk.ListItem, title *gtk.Label, subtitle *gtk.Label)) (*gtk.SignalListItemFactory, []interface{}) {
++	factory := gtk.NewSignalListItemFactory()
++
++	onSetup := func(_ gtk.SignalListItemFactory, itemPtr uintptr) {
++		item := gtk.ListItemNewFromInternalPtr(itemPtr)
++
++		box := gtk.NewBox(gtk.OrientationVerticalValue, 2)
++
++		title := gtk.NewLabel("")
++		title.SetXalign(0)
++		title.SetEllipsize(pango.EllipsizeEndValue)
++		title.AddCssClass("body")
++
++		subtitle := gtk.NewLabel("")
++		subtitle.SetXalign(0)
++		subtitle.SetWrap(true)
++		subtitle.SetWrapMode(pango.WrapWordCharValue)
++		subtitle.AddCssClass("caption")
++		subtitle.AddCssClass("dim-label")
++
++		box.Append(&title.Widget)
++		box.Append(&subtitle.Widget)
++		item.SetChild(&box.Widget)
++	}
++
++	onBind := func(_ gtk.SignalListItemFactory, itemPtr uintptr) {
++		item := gtk.ListItemNewFromInternalPtr(itemPtr)
++		child := item.GetChild()
++		if child == nil {
++			return
++		}
++
++		var box gtk.Box
++		child.Cast(&box)
++
++		titleWidget := box.GetFirstChild()
++		if titleWidget == nil {
++			return
++		}
++		subtitleWidget := titleWidget.GetNextSibling()
++		if subtitleWidget == nil {
++			return
++		}
++
++		var title, subtitle gtk.Label
++		titleWidget.Cast(&title)
++		subtitleWidget.Cast(&subtitle)
++
++		bind(item, &title, &subtitle)
++	}
++
++	factory.ConnectSetup(&onSetup)
++	factory.ConnectBind(&onBind)
++
++	return factory, []interface{}{&onSetup, &onBind}
++}
++
+ func init() {
+ 	var classInit gobject.ClassInitFunc = func(tc *gobject.TypeClass, u uintptr) {
+ 		typeClass := (*gtk.WidgetClass)(unsafe.Pointer(tc))
+ 		typeClass.SetTemplateFromResource(resources.ResourceUSBDialogUIPath)
+ 		typeClass.BindTemplateChildFull("usb_dialog_title", false, 0)
++		typeClass.BindTemplateChildFull("mode_row", false, 0)
+ 		typeClass.BindTemplateChildFull("choice_row", false, 0)
+ 		typeClass.BindTemplateChildFull("manual_group", false, 0)
+ 		typeClass.BindTemplateChildFull("device_id_row", false, 0)
+@@ -215,6 +345,7 @@ 			parent.InitTemplate()
+ 
+ 			var (
+ 				title       adw.WindowTitle
++				modeRow     adw.ComboRow
+ 				choiceRow   adw.ComboRow
+ 				manualGroup adw.PreferencesGroup
+ 				deviceIDRow adw.EntryRow
+@@ -225,6 +356,7 @@ 				name   string
+ 				target gobject.Ptr
+ 			}{
+ 				{name: "usb_dialog_title", target: &title},
++				{name: "mode_row", target: &modeRow},
+ 				{name: "choice_row", target: &choiceRow},
+ 				{name: "manual_group", target: &manualGroup},
+ 				{name: "device_id_row", target: &deviceIDRow},
+@@ -237,12 +369,14 @@
+ 			d := &USBDialog{
+ 				Dialog:      parent,
+ 				title:       &title,
++				modeRow:     &modeRow,
+ 				choiceRow:   &choiceRow,
+ 				manualGroup: &manualGroup,
+ 				deviceIDRow: &deviceIDRow,
+ 				addButton:   &addButton,
++				mode:        usbDialogModeDevice,
+ 				devices:     []state.USBDevice{},
+-				hubs:        []state.USBHub{},
++				ports:       []state.USBPort{},
+ 				callbacks:   []interface{}{},
+ 			}
+ 
+diff --git a/pkg/state/access.go b/pkg/state/access.go
+index 6d250742ec68b04f5cb4ac09527fcbc970d3fd30..bbe9d8f13172192f8ed893ff47b6b9b439ce6c14 100644
+--- a/pkg/state/access.go
++++ b/pkg/state/access.go
+@@ -12,8 +12,8 @@ 	ErrCouldNotAddShare      = errors.New("could not add shared folder")
+ 	ErrCouldNotFindShare     = errors.New("could not find shared folder")
+ 	ErrCouldNotAddUSBDevice  = errors.New("could not add USB device")
+ 	ErrCouldNotFindUSBDevice = errors.New("could not find USB device")
+-	ErrCouldNotAddUSBHub     = errors.New("could not add USB hub")
+-	ErrCouldNotFindUSBHub    = errors.New("could not find USB hub")
++	ErrCouldNotAddUSBPort    = errors.New("could not add USB port")
++	ErrCouldNotFindUSBPort   = errors.New("could not find USB port")
+ )
+ 
+ type SharedFolder struct {
+@@ -29,9 +29,13 @@ 	Address      string
+ 	Disconnected bool
+ }
+ 
+-type USBHub struct {
++type USBPort struct {
++	Name    string
++	Port    string
+ 	Address string
+-	Name    string
++	Device  string
++	Buses   []int
++	Present bool
+ }
+ 
+ type GuestApplication struct {
+@@ -49,8 +53,8 @@ 	AddShare              bool
+ 	RemoveShare           bool
+ 	AddUSBDevice          bool
+ 	RemoveUSBDevice       bool
+-	AddUSBHub             bool
+-	RemoveUSBHub          bool
++	AddUSBPort            bool
++	RemoveUSBPort         bool
+ }
+ 
+ // TODO: Remove this mock once actual implementation exists
+@@ -70,9 +74,11 @@ 	{ID: "0781:5581", Name: "SanDisk Ultra USB 3.0", Address: "1-3.1"},
+ }
+ 
+ // TODO: Remove this mock once actual implementation exists
+-var hostUSBHubs = []USBHub{
+-	{Address: "0000:00:14.0", Name: "Intel Corporation USB3 HUB"},
+-	{Address: "0000:00:1a.0", Name: "Intel Corporation USB2 HUB"},
++var hostUSBPorts = []USBPort{
++	{Name: "USB 3 HUB", Port: "2.3", Address: "0000:00:14.0", Device: "Logitech USB Receiver", Buses: []int{1, 2}, Present: true},
++	{Name: "USB 3 HUB", Port: "2.4", Address: "0000:00:14.0", Device: "Yubico YubiKey OTP+FIDO+CCID", Buses: []int{1, 2}, Present: true},
++	{Name: "USB 3 HUB", Port: "3.1", Address: "0000:00:14.0", Device: "SanDisk Ultra USB 3.0", Buses: []int{1, 2}, Present: true},
++	{Name: "USB 2 HUB", Port: "1.2", Address: "0000:00:1a.0", Buses: []int{1, 2}, Present: false},
+ }
+ 
+ func (s *Store) GuestApplications() []GuestApplication {
+@@ -93,14 +99,15 @@
+ 	return available
+ }
+ 
+-func (s *Store) AvailableUSBHubs() []USBHub {
++func (s *Store) AvailableUSBPorts() []USBPort {
+ 	s.mu.Lock()
+ 	defer s.mu.Unlock()
+ 
+-	available := make([]USBHub, 0, len(hostUSBHubs))
+-	for _, hub := range hostUSBHubs {
+-		if !s.usbHubAssigned(hub.Address) {
+-			available = append(available, hub)
++	available := make([]USBPort, 0, len(hostUSBPorts))
++	for _, port := range hostUSBPorts {
++		if !s.usbPortAssigned(port.Address, port.Port) {
++			port.Buses = slices.Clone(port.Buses)
++			available = append(available, port)
+ 		}
+ 	}
+ 
+@@ -207,7 +214,7 @@
+ 	return ErrCouldNotFindUSBDevice
+ }
+ 
+-func (s *Store) AddUSBHub(ctx context.Context, id string, hub USBHub) error {
++func (s *Store) AddUSBPort(ctx context.Context, id string, port USBPort) error {
+ 	s.mu.Lock()
+ 	defer s.mu.Unlock()
+ 
+@@ -216,21 +223,25 @@ 	if err != nil {
+ 		return err
+ 	}
+ 
+-	hub.Address = strings.TrimSpace(hub.Address)
+-	hub.Name = strings.TrimSpace(hub.Name)
+-	if !info.Access.AddUSBHub || hub.Address == "" || s.usbHubAssigned(hub.Address) {
+-		return ErrCouldNotAddUSBHub
++	port.Port = strings.TrimSpace(port.Port)
++	port.Address = strings.TrimSpace(port.Address)
++	port.Name = strings.TrimSpace(port.Name)
++	if !info.Access.AddUSBPort || port.Port == "" || port.Address == "" || s.usbPortAssigned(port.Address, port.Port) {
++		return ErrCouldNotAddUSBPort
+ 	}
+-	if hub.Name == "" {
+-		hub.Name = hub.Address
++	if port.Name == "" {
++		port.Name = port.Address
+ 	}
++	port.Buses = slices.Clone(port.Buses)
++	port.Present = s.usbPortPresent(port.Address, port.Port)
++	port.Device = s.usbPortDevice(port.Address, port.Port)
+ 
+-	entry.hubs = append(entry.hubs, hub)
++	entry.ports = append(entry.ports, port)
+ 
+ 	return s.onChange(ctx)
+ }
+ 
+-func (s *Store) RemoveUSBHub(ctx context.Context, id string, address string) error {
++func (s *Store) RemoveUSBPort(ctx context.Context, id string, address string, port string) error {
+ 	s.mu.Lock()
+ 	defer s.mu.Unlock()
+ 
+@@ -238,21 +249,21 @@ 	entry, info, err := s.accessMachine(id)
+ 	if err != nil {
+ 		return err
+ 	}
+-	if !info.Access.RemoveUSBHub {
+-		return ErrCouldNotFindUSBHub
++	if !info.Access.RemoveUSBPort {
++		return ErrCouldNotFindUSBPort
+ 	}
+ 
+-	for index, hub := range entry.hubs {
+-		if hub.Address != address {
++	for index, current := range entry.ports {
++		if current.Address != address || current.Port != port {
+ 			continue
+ 		}
+ 
+-		entry.hubs = slices.Delete(entry.hubs, index, index+1)
++		entry.ports = slices.Delete(entry.ports, index, index+1)
+ 
+ 		return s.onChange(ctx)
+ 	}
+ 
+-	return ErrCouldNotFindUSBHub
++	return ErrCouldNotFindUSBPort
+ }
+ 
+ func (s *Store) accessMachine(id string) (*machineEntry, MachineInfo, error) {
+@@ -286,10 +297,30 @@
+ 	return false
+ }
+ 
+-func (s *Store) usbHubAssigned(address string) bool {
++func (s *Store) usbPortPresent(address string, port string) bool {
++	for _, hostPort := range hostUSBPorts {
++		if hostPort.Address == address && hostPort.Port == port && hostPort.Present {
++			return true
++		}
++	}
++
++	return false
++}
++
++func (s *Store) usbPortDevice(address string, port string) string {
++	for _, hostPort := range hostUSBPorts {
++		if hostPort.Address == address && hostPort.Port == port {
++			return hostPort.Device
++		}
++	}
++
++	return ""
++}
++
++func (s *Store) usbPortAssigned(address string, port string) bool {
+ 	for _, entry := range s.machines {
+-		for _, hub := range entry.hubs {
+-			if hub.Address == address {
++		for _, current := range entry.ports {
++			if current.Address == address && current.Port == port {
+ 				return true
+ 			}
+ 		}
+@@ -297,3 +328,23 @@ 	}
+ 
+ 	return false
+ }
++
++func (s *Store) presentUSBPorts(ports []USBPort) []USBPort {
++	present := cloneUSBPorts(ports)
++	for index := range present {
++		present[index].Present = s.usbPortPresent(present[index].Address, present[index].Port)
++		present[index].Device = s.usbPortDevice(present[index].Address, present[index].Port)
++	}
++
++	return present
++}
++
++func cloneUSBPorts(ports []USBPort) []USBPort {
++	cloned := make([]USBPort, len(ports))
++	for index, port := range ports {
++		port.Buses = slices.Clone(port.Buses)
++		cloned[index] = port
++	}
++
++	return cloned
++}
+diff --git a/pkg/state/access_test.go b/pkg/state/access_test.go
+index 96ee992c2733379c461f633ae7ba3f31949c6282..8d2701fc988eae55457ff1c015869b44b2be53d9 100644
+--- a/pkg/state/access_test.go
++++ b/pkg/state/access_test.go
+@@ -61,23 +61,56 @@ 	require.NoError(t, s.RemoveUSBDevice(t.Context(), "m1", device.ID))
+ 	require.NoError(t, s.AddUSBDevice(t.Context(), "m2", device))
+ }
+ 
+-func TestStoreUSBHubLifecycleAndGuestApplications(t *testing.T) {
++func TestStoreUSBPortLifecycle(t *testing.T) {
+ 	s := newTestingStore(t, func(_ context.Context) (bool, error) { return false, nil })
+ 	addInstalledTestingMachine(t, s, "m1")
+-	hub := hostUSBHubs[0]
++	port := hostUSBPorts[0]
++	other := hostUSBPorts[1]
++
++	require.NoError(t, s.AddUSBPort(t.Context(), "m1", port))
++	machines := s.Machines()
++	require.Equal(t, []USBPort{port}, machines[0].Ports)
++	require.True(t, machines[0].Ports[0].Present)
++	require.Equal(t, "Logitech USB Receiver", machines[0].Ports[0].Device)
++
++	require.ErrorIs(t, s.AddUSBPort(t.Context(), "m1", port), ErrCouldNotAddUSBPort)
++	require.Len(t, s.Machines()[0].Ports, 1)
+ 
+-	require.NoError(t, s.AddUSBHub(t.Context(), "m1", hub))
+-	for _, available := range s.AvailableUSBHubs() {
+-		require.NotEqual(t, hub.Address, available.Address)
++	require.NoError(t, s.AddUSBPort(t.Context(), "m1", other))
++	require.Len(t, s.Machines()[0].Ports, 2)
++
++	for _, available := range s.AvailableUSBPorts() {
++		if available.Address == port.Address && available.Port == port.Port {
++			require.Fail(t, "assigned port is still available")
++		}
+ 	}
+ 
++	require.NoError(t, s.AddUSBDevice(t.Context(), "m1", hostUSBDevices[0]))
+ 	require.NoError(t, s.Start(t.Context(), "m1"))
+ 	require.NoError(t, s.Started(t.Context(), "m1"))
+-	require.ErrorIs(t, s.AddUSBHub(t.Context(), "m1", hostUSBHubs[1]), ErrCouldNotAddUSBHub)
+-	require.ErrorIs(t, s.RemoveUSBHub(t.Context(), "m1", hub.Address), ErrCouldNotFindUSBHub)
++	require.ErrorIs(t, s.AddUSBPort(t.Context(), "m1", hostUSBPorts[2]), ErrCouldNotAddUSBPort)
++	require.ErrorIs(t, s.RemoveUSBPort(t.Context(), "m1", port.Address, port.Port), ErrCouldNotFindUSBPort)
+ 	require.NoError(t, s.Stop(t.Context(), "m1"))
+ 	require.NoError(t, s.Stopped(t.Context(), "m1"))
+-	require.NoError(t, s.RemoveUSBHub(t.Context(), "m1", hub.Address))
++
++	require.NoError(t, s.RemoveUSBPort(t.Context(), "m1", port.Address, port.Port))
++	require.Equal(t, []USBPort{other}, s.Machines()[0].Ports)
++	require.Len(t, s.Machines()[0].Devices, 1)
++	require.ErrorIs(t, s.RemoveUSBPort(t.Context(), "m1", port.Address, port.Port), ErrCouldNotFindUSBPort)
++}
++
++func TestStoreUSBPortPresence(t *testing.T) {
++	s := newTestingStore(t, func(_ context.Context) (bool, error) { return false, nil })
++	addInstalledTestingMachine(t, s, "m1")
++
++	absent := hostUSBPorts[3]
++	require.NoError(t, s.AddUSBPort(t.Context(), "m1", absent))
++	require.False(t, s.Machines()[0].Ports[0].Present)
++	require.Empty(t, s.Machines()[0].Ports[0].Device)
++}
++
++func TestStoreGuestApplications(t *testing.T) {
++	s := newTestingStore(t, func(_ context.Context) (bool, error) { return false, nil })
+ 
+ 	applications := s.GuestApplications()
+ 	require.NotEmpty(t, applications)
+diff --git a/pkg/state/constants.go b/pkg/state/constants.go
+index 4881444ae564c6340a099b90d0cd17d01c44b1d9..960698f5fb95d3ba15601a45aaccb6bafbd0bf29 100644
+--- a/pkg/state/constants.go
++++ b/pkg/state/constants.go
+@@ -108,8 +108,8 @@ 	triggerMachineAddShare              machineTrigger = "addShare"
+ 	triggerMachineRemoveShare           machineTrigger = "removeShare"
+ 	triggerMachineAddUSBDevice          machineTrigger = "addUSBDevice"
+ 	triggerMachineRemoveUSBDevice       machineTrigger = "removeUSBDevice"
+-	triggerMachineAddUSBHub             machineTrigger = "addUSBHub"
+-	triggerMachineRemoveUSBHub          machineTrigger = "removeUSBHub"
++	triggerMachineAddUSBPort            machineTrigger = "addUSBPort"
++	triggerMachineRemoveUSBPort         machineTrigger = "removeUSBPort"
+ )
+ 
+ type grantState string
+diff --git a/pkg/state/machine.go b/pkg/state/machine.go
+index b57c7be23c7bf47da1150c1568282521df6e3d24..32a495fbf8b4bdc895c522cff8f6349cdcb85481 100644
+--- a/pkg/state/machine.go
++++ b/pkg/state/machine.go
+@@ -60,7 +60,7 @@ 	SecureBoot  bool
+ 	HugePages   bool
+ 	Shares      []SharedFolder
+ 	Devices     []USBDevice
+-	Hubs        []USBHub
++	Ports       []USBPort
+ }
+ 
+ type InstallProgress struct {
+@@ -103,7 +103,7 @@ 	HugePages       bool
+ 	LastActive      time.Time
+ 	Shares          []SharedFolder
+ 	Devices         []USBDevice
+-	Hubs            []USBHub
++	Ports           []USBPort
+ 	Status          MachineStatus
+ 	Ready           bool
+ 	AgentOutdated   bool
+@@ -161,8 +161,8 @@ 		Ignore(triggerMachineAddShare).
+ 		Ignore(triggerMachineRemoveShare).
+ 		Ignore(triggerMachineAddUSBDevice).
+ 		Ignore(triggerMachineRemoveUSBDevice).
+-		Ignore(triggerMachineAddUSBHub).
+-		Ignore(triggerMachineRemoveUSBHub).
++		Ignore(triggerMachineAddUSBPort).
++		Ignore(triggerMachineRemoveUSBPort).
+ 		OnEntry(m.onNotInstalled)
+ 
+ 	m.machine.
+@@ -221,8 +221,8 @@ 		Ignore(triggerMachineAddShare).
+ 		Ignore(triggerMachineRemoveShare).
+ 		Ignore(triggerMachineAddUSBDevice).
+ 		Ignore(triggerMachineRemoveUSBDevice).
+-		Ignore(triggerMachineAddUSBHub).
+-		Ignore(triggerMachineRemoveUSBHub).
++		Ignore(triggerMachineAddUSBPort).
++		Ignore(triggerMachineRemoveUSBPort).
+ 		OnEntry(m.onInstallFailed)
+ 
+ 	m.machine.
+@@ -233,8 +233,8 @@ 		Ignore(triggerMachineAddShare).
+ 		Ignore(triggerMachineRemoveShare).
+ 		Ignore(triggerMachineAddUSBDevice).
+ 		Ignore(triggerMachineRemoveUSBDevice).
+-		Ignore(triggerMachineAddUSBHub).
+-		Ignore(triggerMachineRemoveUSBHub).
++		Ignore(triggerMachineAddUSBPort).
++		Ignore(triggerMachineRemoveUSBPort).
+ 		OnExitWith(triggerMachineUpdateAgent, m.rememberStoppedResume).
+ 		OnEntry(m.onStopped)
+ 
+@@ -299,8 +299,8 @@ 		{trigger: triggerMachineAddShare, action: &actions.AddShare},
+ 		{trigger: triggerMachineRemoveShare, action: &actions.RemoveShare},
+ 		{trigger: triggerMachineAddUSBDevice, action: &actions.AddUSBDevice},
+ 		{trigger: triggerMachineRemoveUSBDevice, action: &actions.RemoveUSBDevice},
+-		{trigger: triggerMachineAddUSBHub, action: &actions.AddUSBHub},
+-		{trigger: triggerMachineRemoveUSBHub, action: &actions.RemoveUSBHub},
++		{trigger: triggerMachineAddUSBPort, action: &actions.AddUSBPort},
++		{trigger: triggerMachineRemoveUSBPort, action: &actions.RemoveUSBPort},
+ 	} {
+ 		permitted, err := m.machine.CanFireCtx(ctx, access.trigger, access.args...)
+ 		if err != nil {
+diff --git a/pkg/state/store.go b/pkg/state/store.go
+index 22db14e642deff655d5fdc71e1e467ccc8aa757a..ef89437f3d62cb5c50291b7223180bca5df67362 100644
+--- a/pkg/state/store.go
++++ b/pkg/state/store.go
+@@ -41,7 +41,7 @@ 	install        InstallProgress
+ 	usage          MachineUsage
+ 	shares         []SharedFolder
+ 	devices        []USBDevice
+-	hubs           []USBHub
++	ports          []USBPort
+ 	ready          bool
+ 	agentOutdated  bool
+ 	lastActive     time.Time
+@@ -419,7 +419,7 @@ 		config:  config,
+ 		install: newInstallProgress(),
+ 		shares:  slices.Clone(config.Shares),
+ 		devices: slices.Clone(config.Devices),
+-		hubs:    slices.Clone(config.Hubs),
++		ports:   cloneUSBPorts(config.Ports),
+ 
+ 		lastActive: time.Now().UTC(),
+ 	}
+@@ -483,7 +483,7 @@ 			InstallProgress: entry.install,
+ 			Usage:           entry.usage,
+ 			Shares:          slices.Clone(entry.shares),
+ 			Devices:         slices.Clone(entry.devices),
+-			Hubs:            slices.Clone(entry.hubs),
++			Ports:           s.presentUSBPorts(entry.ports),
+ 			Access:          access,
+ 		})
+ 	}
+@@ -522,7 +522,7 @@ 	delete(s.machines, id)
+ 	entry.config = config
+ 	entry.shares = slices.Clone(config.Shares)
+ 	entry.devices = slices.Clone(config.Devices)
+-	entry.hubs = slices.Clone(config.Hubs)
++	entry.ports = cloneUSBPorts(config.Ports)
+ 	entry.lastActive = time.Now().UTC()
+ 	s.machines[config.Name] = entry
+ 
+
