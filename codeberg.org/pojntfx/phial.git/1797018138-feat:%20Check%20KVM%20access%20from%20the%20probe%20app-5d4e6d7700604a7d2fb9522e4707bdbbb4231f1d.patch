@@ -1,0 +1,76 @@
+From 5d4e6d7700604a7d2fb9522e4707bdbbb4231f1d Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Fri, 11 Dec 2026 20:42:18 +0100
+Subject: [PATCH] feat: Check KVM access from the probe app
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/cmd/phial-probe/main.go b/cmd/phial-probe/main.go
+index 38dd16da61accb1a8de6ac8709d2e65ef4a51a4a..638642b62a59bb6f02c7563980befb47c5f29d51 100644
+--- a/cmd/phial-probe/main.go
++++ b/cmd/phial-probe/main.go
+@@ -1,3 +1,38 @@
+ package main
+ 
+-func main() {}
++import (
++	"errors"
++	"log/slog"
++	"path/filepath"
++	"syscall"
++)
++
++const (
++	kvmGetAPIVersion             = 0xAE00
++	kvmExpectedAPIVersion uint32 = 12
++)
++
++func main() {
++	log := slog.Default()
++
++	checkKVM(log)
++}
++
++func checkKVM(log *slog.Logger) {
++	fd, err := syscall.Open(filepath.Join("/dev", "kvm"), syscall.O_RDWR|syscall.O_CLOEXEC, 0)
++	if err != nil {
++		panic(err)
++	}
++	defer syscall.Close(fd)
++
++	version, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), kvmGetAPIVersion, 0)
++	if errno != 0 {
++		panic(errno)
++	}
++
++	if uint32(version) != kvmExpectedAPIVersion {
++		panic(errors.New("unexpected KVM API version"))
++	}
++
++	log.Info("KVM check passed", "apiVersion", uint32(version))
++}
+diff --git a/com.pojtinger.felicitas.Phial.Probe.json b/com.pojtinger.felicitas.Phial.Probe.json
+index db3d524dfc47f24e90a2674288fe7c7be555484c..94a9e59eacaf4881f2ac78e681123dfe98d280ad 100644
+--- a/com.pojtinger.felicitas.Phial.Probe.json
++++ b/com.pojtinger.felicitas.Phial.Probe.json
+@@ -9,16 +9,15 @@   "finish-args": [
+     "--socket=wayland",
+     "--socket=fallback-x11",
+     "--share=ipc",
+-    "--device=dri"
++    "--device=dri",
++    "--device=kvm"
+   ],
+   "modules": [
+     {
+       "name": "phial",
+       "buildsystem": "simple",
+       "build-commands": [
+-        "bash -c '. /usr/lib/sdk/golang/enable.sh && ([ -f vendor/modules.txt ] || go mod vendor) && cp modules.txt vendor/modules.txt'",
+-        "bash -c '. /usr/lib/sdk/golang/enable.sh && export GOBIN=\"/app/bin\" && go generate ./... && go install -v -mod=vendor -ldflags=\"-X main.LocaleDir=/app/share/locale\" .'",
+-        "bash -c '. /usr/lib/sdk/golang/enable.sh && export GOBIN=\"/app/bin\" && go install -v -mod=vendor ./cmd/phial-probe'"
++        "bash -c '. /usr/lib/sdk/golang/enable.sh && export GOBIN=\"/app/bin\" && go install -v ./cmd/phial-probe'"
+       ],
+       "sources": [{ "type": "dir", "path": "." }, "go.mod.json"]
+     }
+
