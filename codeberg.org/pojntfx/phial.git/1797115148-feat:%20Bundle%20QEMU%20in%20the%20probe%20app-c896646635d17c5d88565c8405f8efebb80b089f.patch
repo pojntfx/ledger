@@ -1,0 +1,205 @@
+From c896646635d17c5d88565c8405f8efebb80b089f Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Sat, 12 Dec 2026 23:39:08 +0100
+Subject: [PATCH] feat: Bundle QEMU in the probe app
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/cmd/phial-probe/main.go b/cmd/phial-probe/main.go
+index 638642b62a59bb6f02c7563980befb47c5f29d51..dfdf133a01713a1a5f5940649d86cd81c970b15b 100644
+--- a/cmd/phial-probe/main.go
++++ b/cmd/phial-probe/main.go
+@@ -3,7 +3,9 @@
+ import (
+ 	"errors"
+ 	"log/slog"
++	"os/exec"
+ 	"path/filepath"
++	"strings"
+ 	"syscall"
+ )
+ 
+@@ -16,6 +18,7 @@ func main() {
+ 	log := slog.Default()
+ 
+ 	checkKVM(log)
++	checkQEMU(log)
+ }
+ 
+ func checkKVM(log *slog.Logger) {
+@@ -36,3 +39,14 @@ 	}
+ 
+ 	log.Info("KVM check passed", "apiVersion", uint32(version))
+ }
++
++func checkQEMU(log *slog.Logger) {
++	out, err := exec.Command("qemu-system-x86_64", "--version").Output()
++	if err != nil {
++		panic(err)
++	}
++
++	version, _, _ := strings.Cut(string(out), "\n")
++
++	log.Info("QEMU check passed", "version", version)
++}
+diff --git a/com.pojtinger.felicitas.Phial.Probe.json b/com.pojtinger.felicitas.Phial.Probe.json
+index 94a9e59eacaf4881f2ac78e681123dfe98d280ad..c92bc82e4a4f3dc7a2fbd916bb9d1c92a89890b5 100644
+--- a/com.pojtinger.felicitas.Phial.Probe.json
++++ b/com.pojtinger.felicitas.Phial.Probe.json
+@@ -12,7 +12,155 @@     "--share=ipc",
+     "--device=dri",
+     "--device=kvm"
+   ],
++  "cleanup": [
++    "/include",
++    "/lib/pkgconfig",
++    "/man",
++    "/share/doc",
++    "/share/gtk-doc",
++    "/share/man",
++    "/share/pkgconfig",
++    "/share/vala",
++    "*.la",
++    "*.a"
++  ],
+   "modules": [
++    {
++      "name": "spice-gtk",
++      "buildsystem": "meson",
++      "build-options": {
++        "env": {
++          "PYTHONPATH": "/app"
++        }
++      },
++      "config-opts": [
++        "-Dgtk=disabled",
++        "-Dvapi=enabled",
++        "-Dpolkit=disabled",
++        "-Dusbredir=disabled",
++        "-Dsmartcard=disabled",
++        "-Dgtk_doc=disabled"
++      ],
++      "sources": [
++        {
++          "type": "archive",
++          "url": "https://www.spice-space.org/download/gtk/spice-gtk-0.43.tar.xz",
++          "sha256": "cee26e5b2d22909f35b40a94398d1e863ca3962ee46494ca97aab206abc3203b"
++        }
++      ],
++      "modules": [
++        {
++          "name": "spice-protocol",
++          "buildsystem": "meson",
++          "sources": [
++            {
++              "type": "archive",
++              "url": "https://www.spice-space.org/download/releases/spice-protocol-0.14.5.tar.xz",
++              "sha256": "baf58449f6e89d19f475899ad5fb9196fdc46c03cc53233f4e39cf2978f9cff7"
++            }
++          ]
++        },
++        {
++          "name": "python-pyparsing",
++          "buildsystem": "simple",
++          "build-commands": [
++            "pip3 install --prefix=/app pyparsing-3.3.3-py3-none-any.whl"
++          ],
++          "sources": [
++            {
++              "type": "file",
++              "url": "https://files.pythonhosted.org/packages/38/bb/d215ee7c73b61497b28a5503f9f53523f294fcc936762b7caf90e0c1c2b5/pyparsing-3.3.3-py3-none-any.whl",
++              "sha256": "ece8c00a69cf01b45d0b1dedabb469c90d8caf996d4fda40f147627a122849a4"
++            }
++          ]
++        },
++        {
++          "name": "spice",
++          "buildsystem": "meson",
++          "config-opts": [
++            "-Dlz4=false",
++            "-Dmanual=false",
++            "-Dtests=false"
++          ],
++          "sources": [
++            {
++              "type": "archive",
++              "url": "https://www.spice-space.org/download/releases/spice-0.16.0.tar.bz2",
++              "sha256": "0a6ec9528f05371261bbb2d46ff35e7b5c45ff89bb975a99af95a5f20ff4717d"
++            }
++          ]
++        }
++      ]
++    },
++    {
++      "name": "qemu",
++      "config-opts": [
++        "--enable-spice",
++        "--enable-kvm",
++        "--enable-opengl",
++        "--enable-slirp",
++        "-Ddbus_display=enabled",
++        "--python=/bin/python3",
++        "--target-list=x86_64-softmmu",
++        "--disable-user",
++        "--disable-gtk",
++        "--disable-sdl",
++        "--disable-vnc",
++        "--disable-usb-redir",
++        "--disable-virglrenderer",
++        "--disable-alsa",
++        "--disable-oss",
++        "--disable-jack",
++        "--disable-smartcard",
++        "--disable-debug-info",
++        "--disable-asan",
++        "--disable-ubsan",
++        "--disable-tsan",
++        "--disable-xen",
++        "--disable-docs",
++        "--disable-curl",
++        "--disable-rbd",
++        "--disable-libnfs",
++        "--disable-libiscsi",
++        "--disable-virtfs",
++        "--disable-valgrind"
++      ],
++      "sources": [
++        {
++          "type": "archive",
++          "url": "https://download.qemu.org/qemu-11.1.4.tar.xz",
++          "sha256": "2ec793f6eb71425797906837e05f7539df2ba580810d5bcfcbb06f2dc9b07458"
++        }
++      ],
++      "modules": [
++        {
++          "name": "slirp",
++          "buildsystem": "meson",
++          "sources": [
++            {
++              "type": "git",
++              "url": "https://gitlab.com/qemu-project/libslirp",
++              "tag": "v4.9.8"
++            }
++          ]
++        },
++        {
++          "name": "dtc",
++          "buildsystem": "meson",
++          "config-opts": [
++            "-Dtools=false",
++            "-Dtests=false"
++          ],
++          "sources": [
++            {
++              "type": "archive",
++              "url": "https://www.kernel.org/pub/software/utils/dtc/dtc-1.8.1.tar.gz",
++              "sha256": "454e5cce748ce957c91e7f45e66da2cff5100ddb52155d7a909c43cbeaf1bcb0"
++            }
++          ]
++        }
++      ]
++    },
+     {
+       "name": "phial",
+       "buildsystem": "simple",
+
