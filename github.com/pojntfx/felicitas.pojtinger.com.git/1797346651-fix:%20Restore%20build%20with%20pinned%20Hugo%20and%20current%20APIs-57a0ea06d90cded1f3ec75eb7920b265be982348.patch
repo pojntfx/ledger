@@ -1,0 +1,485 @@
+From 57a0ea06d90cded1f3ec75eb7920b265be982348 Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Tue, 15 Dec 2026 15:57:31 +0100
+Subject: [PATCH] fix: Restore build with pinned Hugo and current APIs
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/Hydrunfile b/Hydrunfile
+index 06674d32bf6dc4b5aa394436e140d0b196b95a70..b69bfade92ac7a41ff89c2ce922b83519a4d6869 100755
+--- a/Hydrunfile
++++ b/Hydrunfile
+@@ -44,11 +44,20 @@ fi
+ 
+ # Frontend
+ if [ "$1" = "pwa" ]; then
+-    # Setup repositories
+-    echo 'https://dl-cdn.alpinelinux.org/alpine/edge/testing' >>/etc/apk/repositories
++    apk add curl make npm go git
++
++    # See https://codeberg.org/pojntfx/netteart-com/src/branch/main/.forgejo/workflows/hugo.yaml
++    HUGO_VERSION=0.166.0
++    DART_SASS_VERSION=1.105.0
+ 
+-    # Install Hugo and Go
+-    apk add curl make hugo dart-sass npm go git
++    curl -sLJO "https://github.com/gohugoio/hugo/releases/download/v${HUGO_VERSION}/hugo_extended_${HUGO_VERSION}_linux-amd64.tar.gz"
++    mkdir -p "${HOME}/.local/hugo"
++    tar -C "${HOME}/.local/hugo" -xf "hugo_extended_${HUGO_VERSION}_linux-amd64.tar.gz"
++    rm "hugo_extended_${HUGO_VERSION}_linux-amd64.tar.gz"
++    curl -sLJO "https://github.com/sass/dart-sass/releases/download/${DART_SASS_VERSION}/dart-sass-${DART_SASS_VERSION}-linux-x64.tar.gz"
++    tar -C "${HOME}/.local" -xf "dart-sass-${DART_SASS_VERSION}-linux-x64.tar.gz"
++    rm "dart-sass-${DART_SASS_VERSION}-linux-x64.tar.gz"
++    export PATH="${HOME}/.local/dart-sass:${HOME}/.local/hugo:${PATH}"
+ 
+     # Generate dependencies
+     make depend
+diff --git a/config.yaml b/config.yaml
+index 34a082308458bab7dd5c1b4d92d287dd8f94f03a..50621d01e02537b51d5af4b62abd52fbe60063fc 100644
+--- a/config.yaml
++++ b/config.yaml
+@@ -1,5 +1,5 @@
+ baseURL: /
+-languageCode: en-us
++locale: en-US
+ title: Felicitas Pojtinger
+ relativeURLs: true
+ ignoreFiles:
+diff --git a/layouts/_default/baseof.html b/layouts/_default/baseof.html
+index f8dbdcbad1b831e787853862f25a39d563c528c5..f9c68a71d9b9969f949a3a07f3791f52a7847938 100644
+--- a/layouts/_default/baseof.html
++++ b/layouts/_default/baseof.html
+@@ -1,5 +1,5 @@
+ <!doctype html>
+-<html lang="{{ .Site.Language.Lang }}">
++<html lang="{{ .Site.Language.Locale }}">
+   <head>
+     <meta charset="UTF-8" />
+     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+@@ -13,12 +13,12 @@         {{ .Site.Title }}
+       {{ end }}
+     </title>
+ 
+-    {{ range .Site.Data.links.me }}
++    {{ range hugo.Data.links.me }}
+       <link rel="me" href="{{ . }}" />
+     {{ end }}
+ 
+ 
+-    <link rel="icon" href="{{ .Site.Data.person.img }}" />
++    <link rel="icon" href="{{ hugo.Data.person.img }}" />
+     <link
+       rel="alternate"
+       type="application/rss+xml"
+@@ -26,19 +26,19 @@       title="Articles on {{ .Site.Title }}"
+       href="{{ "articles/index.xml" | relURL }}"
+     />
+ 
+-    <meta name="author" content="{{ .Site.Data.site.author }}" />
++    <meta name="author" content="{{ hugo.Data.site.author }}" />
+     <meta
+       name="fediverse:creator"
+-      content="{{ .Site.Data.integrations.mastodon.username }}"
++      content="{{ hugo.Data.integrations.mastodon.username }}"
+     />
+-    <meta name="description" content="{{ .Site.Data.site.description }}" />
++    <meta name="description" content="{{ hugo.Data.site.description }}" />
+     <meta
+       name="keywords"
+-      content="{{ delimit .Site.Data.site.keywords `, ` }}"
++      content="{{ delimit hugo.Data.site.keywords `, ` }}"
+     />
+     <meta
+       name="copyright"
+-      content="© {{ now.Year }} {{ .Site.Data.site.author }}"
++      content="© {{ now.Year }} {{ hugo.Data.site.author }}"
+     />
+ 
+     {{ $opts := dict
+@@ -50,7 +50,7 @@       <link rel="stylesheet" href="{{ .RelPermalink }}" />
+     {{ end }}
+   </head>
+   <body>
+-    {{ if .Site.Data.effects.fireworks }}
++    {{ if hugo.Data.effects.fireworks }}
+       {{ $built := resources.Get "js/fireworks.js" | js.Build (dict "minify" true "target" "es2015") | fingerprint }}
+       <script src="{{ $built.Permalink }}"></script>
+ 
+@@ -58,16 +58,16 @@       <fireworks-js
+         style="width: 100%; height: 100%; position: fixed;"
+         class="fireworks"
+       ></fireworks-js>
+-    {{ else if .Site.Data.effects.snowfall }}
++    {{ else if hugo.Data.effects.snowfall }}
+       <div class="fireworks"></div>
+     {{ end }}
+ 
+-    {{ if .Site.Data.effects.snowfall }}
++    {{ if hugo.Data.effects.snowfall }}
+       {{ $built := resources.Get "js/snowflakes.js" | js.Build (dict "minify" true "target" "es2015") | fingerprint }}
+       <script src="{{ $built.Permalink }}"></script>
+     {{ end }}
+ 
+-    {{ if .Site.Data.effects.rainfall }}
++    {{ if hugo.Data.effects.rainfall }}
+       <div class="rainfall">
+         <div class="rainfall__borders">
+           {{ range (seq 100) }}
+@@ -83,7 +83,7 @@         </div>
+       </div>
+     {{ end }}
+ 
+-    {{ if .Site.Data.effects.sunrays }}
++    {{ if hugo.Data.effects.sunrays }}
+       <div class="sunrays">
+         <div class="sunrays__sun">
+           <div class="sunrays__sun__ray__box">
+@@ -160,13 +160,13 @@               class="pf-v6-u-display-flex pf-v6-u-align-items-center pf-v6-u-justify-content-center pf-v6-c-page__header-brand-link--no-decoration pf-v6-u-pl-2xl pf-v6-u-pl-sm-on-xl pf-v6-x-u-hoverable-parent pf-v6-x-u-hoverable-parent--rotate"
+               href="{{ .Site.BaseURL }}"
+             >
+               <img
+-                src="{{ .Site.Data.person.img }}"
+-                alt="Profile picture of {{ .Site.Data.person.name }}"
++                src="{{ hugo.Data.person.img }}"
++                alt="Profile picture of {{ hugo.Data.person.name }}"
+                 class="pf-v6-c-avatar pf-v6-u-mr-md pf-v6-c-avatar--navbar"
+               />
+               <div>
+                 <h2 class="pf-v6-u-font-size-sm pf-v6-x-u-text-shadow-sm">
+-                  {{ .Site.Data.person.name }}
++                  {{ hugo.Data.person.name }}
+                 </h2>
+                 <h1
+                   class="pf-v6-u-font-size-md pf-v6-u-font-weight-bold pf-v6-x-u-navbar__title pf-v6-x-u-text-shadow-sm"
+@@ -179,7 +179,7 @@
+             <div
+               class="pf-v6-u-display-flex pf-v6-u-align-items-center pf-v6-u-pr-2xl pf-v6-u-pr-0-on-xl"
+             >
+-              {{ range .Site.Data.links.navbar }}
++              {{ range hugo.Data.links.navbar }}
+                 <a
+                   href="{{ .link }}"
+                   {{ if .newTab }}target="_blank"{{ end }}
+@@ -192,15 +192,15 @@                   >{{ .title }}</a
+                 >
+               {{ end }}
+ 
+-              {{ if .Site.Data.integrations.youtube.enabled }}
++              {{ if hugo.Data.integrations.youtube.enabled }}
+                 <div class="pf-v6-u-ml-md">
+-                  {{ partial "streamstatus" (dict "ID" "youtubestatus" "Platform" "youtube" "Username" .Site.Data.integrations.youtube.username "BaseURL" .Site.BaseURL ) }}
++                  {{ partial "streamstatus" (dict "ID" "youtubestatus" "Platform" "youtube" "Username" hugo.Data.integrations.youtube.username "BaseURL" .Site.BaseURL ) }}
+                 </div>
+               {{ end }}
+ 
+-              {{ if .Site.Data.integrations.twitch.enabled }}
++              {{ if hugo.Data.integrations.twitch.enabled }}
+                 <div class="pf-v6-u-ml-md">
+-                  {{ partial "streamstatus" (dict "ID" "twitchstatus" "Platform" "twitch" "Username" .Site.Data.integrations.twitch.username "BaseURL" .Site.BaseURL ) }}
++                  {{ partial "streamstatus" (dict "ID" "twitchstatus" "Platform" "twitch" "Username" hugo.Data.integrations.twitch.username "BaseURL" .Site.BaseURL ) }}
+                 </div>
+               {{ end }}
+             </div>
+@@ -210,10 +210,10 @@       {{ end }}
+ 
+       {{ block "main" . }}
+         <main
+-          class="pf-v6-c-page__main pf-v6-c-page__main--with-overlay {{ if .Site.Data.effects.grid }}
++          class="pf-v6-c-page__main pf-v6-c-page__main--with-overlay {{ if hugo.Data.effects.grid }}
+             pf-v6-c-page__main--with-overlay--grid
+-          {{ end }} pf-v6-x-u-blur {{ if or .Site.Data.effects.fireworks .Site.Data.effects.snowfall .Site.Data.effects.rainfall .Site.Data.effects.sunrays }}
+-            pf-v6-c-page__main--with-effects{{ if not .Site.Data.effects.blur }}
++          {{ end }} pf-v6-x-u-blur {{ if or hugo.Data.effects.fireworks hugo.Data.effects.snowfall hugo.Data.effects.rainfall hugo.Data.effects.sunrays }}
++            pf-v6-c-page__main--with-effects{{ if not hugo.Data.effects.blur }}
+               pf-v6-c-page__main--with-effects--without-blur
+             {{ end }}
+           {{ end }}"
+diff --git a/layouts/_default/list.html b/layouts/_default/list.html
+index bfc9057242712952eb7a8a8b3ceb9479cd183443..1bebeb3068c80e1354e22fcd2b91da5d84846002 100644
+--- a/layouts/_default/list.html
++++ b/layouts/_default/list.html
+@@ -1,9 +1,9 @@
+ {{ define "main" }}
+   <main
+-    class="pf-v6-c-page__main pf-v6-c-page__main--with-overlay {{ if .Site.Data.effects.grid }}
++    class="pf-v6-c-page__main pf-v6-c-page__main--with-overlay {{ if hugo.Data.effects.grid }}
+       pf-v6-c-page__main--with-overlay--grid
+-    {{ end }} pf-v6-x-u-blur  {{ if or .Site.Data.effects.fireworks .Site.Data.effects.snowfall .Site.Data.effects.rainfall .Site.Data.effects.sunrays }}
+-      pf-v6-c-page__main--with-effects{{ if not .Site.Data.effects.blur }}
++    {{ end }} pf-v6-x-u-blur  {{ if or hugo.Data.effects.fireworks hugo.Data.effects.snowfall hugo.Data.effects.rainfall hugo.Data.effects.sunrays }}
++      pf-v6-c-page__main--with-effects{{ if not hugo.Data.effects.blur }}
+         pf-v6-c-page__main--with-effects--without-blur
+       {{ end }}
+     {{ end }}"
+diff --git a/layouts/_default/single.html b/layouts/_default/single.html
+index bb91b14f534ef114724abe5e53203557078650e8..037d5ec4c30fd7a207dff7f70aa62d4b202f96c6 100644
+--- a/layouts/_default/single.html
++++ b/layouts/_default/single.html
+@@ -1,9 +1,9 @@
+ {{ define "main" }}
+   <main
+-    class="pf-v6-c-page__main pf-v6-c-page__main--with-overlay {{ if .Site.Data.effects.grid }}
++    class="pf-v6-c-page__main pf-v6-c-page__main--with-overlay {{ if hugo.Data.effects.grid }}
+       pf-v6-c-page__main--with-overlay--grid
+-    {{ end }} pf-v6-x-u-blur {{ if or .Site.Data.effects.fireworks .Site.Data.effects.snowfall .Site.Data.effects.rainfall .Site.Data.effects.sunrays }}
+-      pf-v6-c-page__main--with-effects{{ if not .Site.Data.effects.blur }}
++    {{ end }} pf-v6-x-u-blur {{ if or hugo.Data.effects.fireworks hugo.Data.effects.snowfall hugo.Data.effects.rainfall hugo.Data.effects.sunrays }}
++      pf-v6-c-page__main--with-effects{{ if not hugo.Data.effects.blur }}
+         pf-v6-c-page__main--with-effects--without-blur
+       {{ end }}
+     {{ end }}"
+diff --git a/layouts/articles/single.html b/layouts/articles/single.html
+index 980376d263200e8e32b4038c19196208b8b8b4c1..eb7f6f9a3ed3e0dcdcee131280332429b2c34098 100644
+--- a/layouts/articles/single.html
++++ b/layouts/articles/single.html
+@@ -1,9 +1,9 @@
+ {{ define "main" }}
+   <main
+-    class="pf-v6-c-page__main pf-v6-c-page__main--with-overlay {{ if .Site.Data.effects.grid }}
++    class="pf-v6-c-page__main pf-v6-c-page__main--with-overlay {{ if hugo.Data.effects.grid }}
+       pf-v6-c-page__main--with-overlay--grid
+-    {{ end }} pf-v6-x-u-blur pf-v6-x-u-transparent pf-v6-x-u-borderless {{ if or .Site.Data.effects.fireworks .Site.Data.effects.snowfall .Site.Data.effects.rainfall .Site.Data.effects.sunrays }}
+-      pf-v6-c-page__main--with-effects{{ if not .Site.Data.effects.blur }}
++    {{ end }} pf-v6-x-u-blur pf-v6-x-u-transparent pf-v6-x-u-borderless {{ if or hugo.Data.effects.fireworks hugo.Data.effects.snowfall hugo.Data.effects.rainfall hugo.Data.effects.sunrays }}
++      pf-v6-c-page__main--with-effects{{ if not hugo.Data.effects.blur }}
+         pf-v6-c-page__main--with-effects--without-blur
+       {{ end }}
+     {{ end }}"
+@@ -87,15 +87,15 @@             </div>
+             <div class="pf-v6-c-card__footer">
+               <script
+                 src="https://giscus.app/client.js"
+-                data-repo="{{ .Site.Data.integrations.giscus.repo }}"
+-                data-repo-id="{{ .Site.Data.integrations.giscus.repoID }}"
+-                data-category="{{ .Site.Data.integrations.giscus.category }}"
+-                data-category-id="{{ .Site.Data.integrations.giscus.categoryID }}"
+-                data-mapping="{{ .Site.Data.integrations.giscus.mapping }}"
+-                data-reactions-enabled="{{ .Site.Data.integrations.giscus.reactionsEnabled }}"
+-                data-emit-metadata="{{ .Site.Data.integrations.giscus.emitMetadata }}"
+-                data-theme="{{ .Site.Data.integrations.giscus.theme }}"
+-                data-lang="{{ index (split .Site.LanguageCode `-`) 0 }}"
++                data-repo="{{ hugo.Data.integrations.giscus.repo }}"
++                data-repo-id="{{ hugo.Data.integrations.giscus.repoID }}"
++                data-category="{{ hugo.Data.integrations.giscus.category }}"
++                data-category-id="{{ hugo.Data.integrations.giscus.categoryID }}"
++                data-mapping="{{ hugo.Data.integrations.giscus.mapping }}"
++                data-reactions-enabled="{{ hugo.Data.integrations.giscus.reactionsEnabled }}"
++                data-emit-metadata="{{ hugo.Data.integrations.giscus.emitMetadata }}"
++                data-theme="{{ hugo.Data.integrations.giscus.theme }}"
++                data-lang="{{ index (split .Site.Language.Locale `-`) 0 }}"
+                 crossorigin="anonymous"
+                 async
+               ></script>
+@@ -109,12 +109,12 @@         </div>
+         <div
+           class="pf-v6-l-grid__item pf-m-12-col pf-m-4-col-on-lg pf-v6-c-grid--tweets"
+         >
+-          {{ if .Site.Data.integrations.bluesky.enabled }}
+-            {{ partial "blueskyfeed" (dict "ID" "blueskyfeed" "Username" .Site.Data.integrations.bluesky.username "Construction" .Site.Data.integrations.bluesky.construction "BaseURL" .Site.BaseURL ) }}
+-          {{ else if .Site.Data.integrations.twitter.enabled }}
+-            {{ partial "twitterfeed" (dict "ID" "twitterfeed" "Username" .Site.Data.integrations.twitter.username "Warning" .Site.Data.integrations.twitter.warning "Construction" .Site.Data.integrations.twitter.construction "BaseURL" .Site.BaseURL ) }}
++          {{ if hugo.Data.integrations.bluesky.enabled }}
++            {{ partial "blueskyfeed" (dict "ID" "blueskyfeed" "Username" hugo.Data.integrations.bluesky.username "Construction" hugo.Data.integrations.bluesky.construction "BaseURL" .Site.BaseURL ) }}
++          {{ else if hugo.Data.integrations.twitter.enabled }}
++            {{ partial "twitterfeed" (dict "ID" "twitterfeed" "Username" hugo.Data.integrations.twitter.username "Warning" hugo.Data.integrations.twitter.warning "Construction" hugo.Data.integrations.twitter.construction "BaseURL" .Site.BaseURL ) }}
+           {{ else }}
+-            {{ partial "mastodonfeed" (dict "ID" "mastodonfeed" "Username" .Site.Data.integrations.mastodon.username "Construction" .Site.Data.integrations.mastodon.construction "BaseURL" .Site.BaseURL ) }}
++            {{ partial "mastodonfeed" (dict "ID" "mastodonfeed" "Username" hugo.Data.integrations.mastodon.username "Construction" hugo.Data.integrations.mastodon.construction "BaseURL" .Site.BaseURL ) }}
+           {{ end }}
+ 
+           {{ $related := .Site.RegularPages.Related . | first 5 }}
+diff --git a/layouts/index.html b/layouts/index.html
+index 4ce7c5af6d287036cf510d3974d6a6a7c53855d6..92aad2f2b5d072d32e3c9ed9f91636dc0a69d135 100644
+--- a/layouts/index.html
++++ b/layouts/index.html
+@@ -3,17 +3,17 @@   <header
+     class="pf-v6-c-page__header pf-v6-c-page__header--index pf-v6-c-page__header--max-width pf-v6-c-page__header--overlay pf-v6-c-page__header--overlay--index pf-v6-x-u-white-space-nowrap pf-v6-x-u-overflow-x-auto"
+   >
+     <div class="pf-v6-c-page__header__content--max-width">
+-      {{ if .Site.Data.integrations.spotify.enabled }}
+-        {{ partial "spotifystatus" (dict "ID" "spotifystatus" "Username" .Site.Data.integrations.spotify.username "BaseURL" .Site.BaseURL ) }}
++      {{ if hugo.Data.integrations.spotify.enabled }}
++        {{ partial "spotifystatus" (dict "ID" "spotifystatus" "Username" hugo.Data.integrations.spotify.username "BaseURL" .Site.BaseURL ) }}
+       {{ end }}
+ 
+ 
+       <div
+-        class="pf-v6-u-display-flex pf-v6-u-align-items-center pf-v6-u-pl-sm pf-v6-u-mr-lg pf-v6-u-mr-0-on-xl {{ if not .Site.Data.integrations.spotify.enabled }}
++        class="pf-v6-u-display-flex pf-v6-u-align-items-center pf-v6-u-pl-sm pf-v6-u-mr-lg pf-v6-u-mr-0-on-xl {{ if not hugo.Data.integrations.spotify.enabled }}
+           pf-v6-u-ml-auto
+         {{ end }}"
+       >
+-        {{ range .Site.Data.links.navbar }}
++        {{ range hugo.Data.links.navbar }}
+           <a
+             href="{{ .link }}"
+             {{ if .newTab }}target="_blank"{{ end }}
+@@ -28,15 +28,15 @@             >{{ .title }}</a
+           >
+         {{ end }}
+ 
+-        {{ if .Site.Data.integrations.youtube.enabled }}
++        {{ if hugo.Data.integrations.youtube.enabled }}
+           <div class="pf-v6-u-ml-md">
+-            {{ partial "streamstatus" (dict "ID" "youtubestatus" "Platform" "youtube" "Username" .Site.Data.integrations.youtube.username "BaseURL" .Site.BaseURL ) }}
++            {{ partial "streamstatus" (dict "ID" "youtubestatus" "Platform" "youtube" "Username" hugo.Data.integrations.youtube.username "BaseURL" .Site.BaseURL ) }}
+           </div>
+         {{ end }}
+ 
+-        {{ if .Site.Data.integrations.twitch.enabled }}
++        {{ if hugo.Data.integrations.twitch.enabled }}
+           <div class="pf-v6-u-ml-md">
+-            {{ partial "streamstatus" (dict "ID" "twitchstatus" "Platform" "twitch" "Username" .Site.Data.integrations.twitch.username "BaseURL" .Site.BaseURL ) }}
++            {{ partial "streamstatus" (dict "ID" "twitchstatus" "Platform" "twitch" "Username" hugo.Data.integrations.twitch.username "BaseURL" .Site.BaseURL ) }}
+           </div>
+         {{ end }}
+       </div>
+@@ -46,10 +46,10 @@ {{ end }}
+ 
+ {{ define "main" }}
+   <main
+-    class="pf-v6-c-page__main pf-v6-c-page__main--with-overlay {{ if .Site.Data.effects.grid }}
++    class="pf-v6-c-page__main pf-v6-c-page__main--with-overlay {{ if hugo.Data.effects.grid }}
+       pf-v6-c-page__main--with-overlay--grid
+-    {{ end }} pf-v6-c-page__main--index pf-v6-x-u-blur  {{ if or .Site.Data.effects.fireworks .Site.Data.effects.snowfall .Site.Data.effects.rainfall .Site.Data.effects.sunrays }}
+-      pf-v6-c-page__main--with-effects{{ if not .Site.Data.effects.blur }}
++    {{ end }} pf-v6-c-page__main--index pf-v6-x-u-blur  {{ if or hugo.Data.effects.fireworks hugo.Data.effects.snowfall hugo.Data.effects.rainfall hugo.Data.effects.sunrays }}
++      pf-v6-c-page__main--with-effects{{ if not hugo.Data.effects.blur }}
+         pf-v6-c-page__main--with-effects--without-blur
+       {{ end }}
+     {{ end }}"
+@@ -57,7 +57,7 @@     tabindex="-1"
+     id="main"
+   >
+     <div
+-      class="pf-v6-l-grid pf-m-gutter pf-v6-u-p-xl pf-v6-u-pt-0 pf-v6-u-pt-xl-on-xl pf-v6-x-person__header {{ if not .Site.Data.integrations.github.enabled }}
++      class="pf-v6-l-grid pf-m-gutter pf-v6-u-p-xl pf-v6-u-pt-0 pf-v6-u-pt-xl-on-xl pf-v6-x-person__header {{ if not hugo.Data.integrations.github.enabled }}
+         pf-v6-x-person__header--standalone
+       {{ end }}"
+     >
+@@ -67,12 +67,12 @@       >
+         <h1
+           class="pf-v6-u-font-size-xl pf-v6-u-font-weight-bold pf-v6-u-mb-xs pf-v6-x-u-text-shadow-sm pf-v6-x-u-text--freestanding pf-v6-x-c-name"
+         >
+-          {{ .Site.Data.person.name }}
++          {{ hugo.Data.person.name }}
+         </h1>
+         <p
+           class="pf-v6-x-u-text-shadow-sm pf-v6-x-u-text--freestanding pf-v6-x-u-text--center"
+         >
+-          {{ .Site.Data.person.description | safeHTML }}
++          {{ hugo.Data.person.description | safeHTML }}
+         </p>
+       </div>
+ 
+@@ -86,8 +86,8 @@           >
+             <span class="pf-v6-screen-reader">Loading profile picture</span>
+           </div>
+           <img
+-            src="{{ .Site.Data.person.img }}"
+-            alt="Profile picture of {{ .Site.Data.person.name }}"
++            src="{{ hugo.Data.person.img }}"
++            alt="Profile picture of {{ hugo.Data.person.name }}"
+             class="pf-v6-c-avatar pf-m-xl pf-v6-c-avatar--main"
+           />
+         </div>
+@@ -96,7 +96,7 @@         <figcaption class="pf-v6-x-c-avatar__figcaption">
+           <div class="pf-v6-c-label">
+             <div class="pf-v6-c-label__content">
+               <span class="pf-v6-c-label__text"
+-                >{{ .Site.Data.person.pronouns }}</span
++                >{{ hugo.Data.person.pronouns }}</span
+               >
+             </div>
+           </div>
+@@ -107,24 +107,24 @@       <div
+         class="pf-v6-l-grid__item pf-m-12-col pf-m-5-col-on-lg pf-v6-u-mt-lg pf-v6-u-mt-0-on-lg pf-v6-u-display-flex pf-v6-u-align-items-center pf-v6-u-justify-content-center-on-md pf-v6-u-flex-direction-column pf-v6-u-flex-direction-row-on-sm"
+       >
+         <a
+-          href="{{ .Site.Data.links.cta.link }}"
++          href="{{ hugo.Data.links.cta.link }}"
+           target="_blank"
+           class="pf-v6-c-button pf-m-primary pf-v6-u-mb-md pf-v6-u-mb-0-on-sm pf-v6-u-mr-md-on-sm"
+         >
+           <span class="pf-v6-c-button__icon pf-m-start">
+-            <i class="{{ .Site.Data.links.cta.icon }}" aria-hidden="true"></i>
++            <i class="{{ hugo.Data.links.cta.icon }}" aria-hidden="true"></i>
+           </span>
+ 
+-          {{ .Site.Data.links.cta.title }}
++          {{ hugo.Data.links.cta.title }}
+         </a>
+ 
+-        {{ partial "contactmenu" (dict "ID" "contact" "Socials" .Site.Data.links.socials ) }}
++        {{ partial "contactmenu" (dict "ID" "contact" "Socials" hugo.Data.links.socials ) }}
+       </div>
+     </div>
+ 
+-    {{ if .Site.Data.integrations.github.enabled }}
++    {{ if hugo.Data.integrations.github.enabled }}
+       <section class="pf-v6-x-commitwrapper pf-v6-u-mb-md" id="commit">
+-        {{ partial "lastcommit" (dict "ID" "lastcommit" "Username" .Site.Data.integrations.github.username "TangledUsername" .Site.Data.integrations.tangled.username "BaseURL" .Site.BaseURL ) }}
++        {{ partial "lastcommit" (dict "ID" "lastcommit" "Username" hugo.Data.integrations.github.username "TangledUsername" hugo.Data.integrations.tangled.username "BaseURL" .Site.BaseURL ) }}
+       </section>
+     {{ end }}
+ 
+@@ -201,18 +201,18 @@         </section>
+       </div>
+       <div class="pf-v6-l-grid__item pf-m-12-col pf-m-5-col-on-lg">
+         <section id="tweets" class="pf-v6-c-section--articles">
+-          {{ if .Site.Data.integrations.bluesky.enabled }}
+-            {{ partial "blueskyfeed" (dict "ID" "blueskyfeed" "Username" .Site.Data.integrations.bluesky.username "Construction" .Site.Data.integrations.bluesky.construction "BaseURL" .Site.BaseURL ) }}
+-          {{ else if .Site.Data.integrations.twitter.enabled }}
+-            {{ partial "twitterfeed" (dict "ID" "twitterfeed" "Username" .Site.Data.integrations.twitter.username "Warning" .Site.Data.integrations.twitter.warning "Construction" .Site.Data.integrations.twitter.construction "BaseURL" .Site.BaseURL ) }}
++          {{ if hugo.Data.integrations.bluesky.enabled }}
++            {{ partial "blueskyfeed" (dict "ID" "blueskyfeed" "Username" hugo.Data.integrations.bluesky.username "Construction" hugo.Data.integrations.bluesky.construction "BaseURL" .Site.BaseURL ) }}
++          {{ else if hugo.Data.integrations.twitter.enabled }}
++            {{ partial "twitterfeed" (dict "ID" "twitterfeed" "Username" hugo.Data.integrations.twitter.username "Warning" hugo.Data.integrations.twitter.warning "Construction" hugo.Data.integrations.twitter.construction "BaseURL" .Site.BaseURL ) }}
+           {{ else }}
+-            {{ partial "mastodonfeed" (dict "ID" "mastodonfeed" "Username" .Site.Data.integrations.mastodon.username "Construction" .Site.Data.integrations.mastodon.construction "BaseURL" .Site.BaseURL ) }}
++            {{ partial "mastodonfeed" (dict "ID" "mastodonfeed" "Username" hugo.Data.integrations.mastodon.username "Construction" hugo.Data.integrations.mastodon.construction "BaseURL" .Site.BaseURL ) }}
+           {{ end }}
+         </section>
+       </div>
+     </div>
+ 
+-    {{ if .Site.Data.integrations.github.projects }}
++    {{ if hugo.Data.integrations.github.projects }}
+       <section id="projects">
+         <div
+           class="pf-v6-c-card pf-v6-u-px-lg pf-v6-u-px-0-on-xl pf-v6-u-mt-xl pf-v6-x-u-transparent pf-v6-x-u-borderless pf-v6-x-u-no-shadow"
+@@ -229,7 +229,7 @@               </h2>
+             </div>
+             <div class="pf-v6-c-card__body pf-v6-u-px-0 pf-v6-u-pb-0">
+               <ul>
+-                {{ range .Site.Data.projects_gen }}
++                {{ range hugo.Data.projects_gen }}
+                   <li>
+                     <h3
+                       class="pf-v6-u-font-size-xl pf-v6-u-my-md pf-v6-x-u-text-shadow-sm pf-v6-x-u-text--freestanding"
+diff --git a/layouts/partials/footer.html b/layouts/partials/footer.html
+index 24f3bf13b6a42fe02d3671d8f775112056d0e505..bda5207ce693adf39c844220915cee97a69f014f 100644
+--- a/layouts/partials/footer.html
++++ b/layouts/partials/footer.html
+@@ -6,17 +6,17 @@     class="pf-v6-l-flex pf-m-justify-content-space-between pf-v6-x-c-footer--max-width"
+   >
+     <div class="pf-v6-l-flex__item">
+       <a
+-        href="{{ .Site.Data.site.source }}#license"
++        href="{{ hugo.Data.site.source }}#license"
+         target="_blank"
+         rel="noopener"
+         class="pf-v6-x-m-no-highlight--dark pf-v6-x-u-text-shadow-sm pf-v6-x-u-text--freestanding pf-v6-x-m-no-decoration"
+-        >© {{ now.Year }} {{ .Site.Data.site.author }} and contributors
++        >© {{ now.Year }} {{ hugo.Data.site.author }} and contributors
+         (AGPL-3.0)</a
+       >
+     </div>
+     <div class="pf-v6-l-flex__item">
+       <a
+-        href="{{ .Site.Data.site.source }}"
++        href="{{ hugo.Data.site.source }}"
+         target="_blank"
+         rel="noopener"
+         class="pf-v6-x-m-no-highlight--dark pf-v6-x-u-text-shadow-sm pf-v6-x-u-text--freestanding pf-v6-x-m-no-decoration pf-v6-u-mr-md pf-v6-x-u-nowrap"
+
