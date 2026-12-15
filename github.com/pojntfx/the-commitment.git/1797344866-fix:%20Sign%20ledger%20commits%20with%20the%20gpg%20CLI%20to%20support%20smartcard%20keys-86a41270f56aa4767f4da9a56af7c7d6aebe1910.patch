@@ -1,0 +1,450 @@
+From 86a41270f56aa4767f4da9a56af7c7d6aebe1910 Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Tue, 15 Dec 2026 15:27:46 +0100
+Subject: [PATCH] fix: Sign ledger commits with the gpg CLI to support smartcard keys
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/README.md b/README.md
+index 8bda811ab6f1a84df7187aebde2a26146aec454c..66125ac323f66dca747119b7807eb33593327edb 100644
+--- a/README.md
++++ b/README.md
+@@ -248,7 +248,7 @@ All command line arguments described above can also be set using environment variables; for example, to set `--pull` to `false` with an environment variable, use `PULL=false`.
+ 
+ ## Acknowledgements
+ 
+-- [GopenPGP](https://github.com/ProtonMail/gopenpgp) provides the PGP library for signing commits.
++- [GnuPG](https://gnupg.org) provides the PGP tool for signing commits.
+ - [go-git](https://github.com/go-git/go-git) provides the Go Git implementation for making commits and interacting with the ledger repo.
+ 
+ ## Contributing
+diff --git a/cmd/pledge/cmd/signer.go b/cmd/pledge/cmd/signer.go
+deleted file mode 100644
+index b51067d473e76aa7813fe0b2e1b3578cbb94272e..0000000000000000000000000000000000000000
+--- a/cmd/pledge/cmd/signer.go
++++ /dev/null
+@@ -1,22 +0,0 @@
+-package cmd
+-
+-import (
+-	"bytes"
+-	"context"
+-	"io"
+-
+-	"github.com/ProtonMail/go-crypto/openpgp"
+-)
+-
+-type pgpSigner struct {
+-	entity *openpgp.Entity
+-}
+-
+-func (s pgpSigner) Sign(ctx context.Context, message io.Reader) ([]byte, error) {
+-	var signature bytes.Buffer
+-	if err := openpgp.ArmoredDetachSign(&signature, s.entity, message, nil); err != nil {
+-		return nil, err
+-	}
+-
+-	return signature.Bytes(), nil
+-}
+diff --git a/cmd/pledge/cmd/signer_gpg.go b/cmd/pledge/cmd/signer_gpg.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..a313b8ebdbabbf6ab2c6c34db9100dff1c369f04
+--- /dev/null
++++ b/cmd/pledge/cmd/signer_gpg.go
+@@ -0,0 +1,41 @@
++package cmd
++
++import (
++	"context"
++	"errors"
++	"io"
++	"os/exec"
++	"strings"
++
++	"github.com/go-git/go-git/v6"
++)
++
++type gpgSigner struct {
++	key string
++}
++
++func newGPGSigner(key string) git.Signer {
++	return gpgSigner{key: key}
++}
++
++func (s gpgSigner) Sign(ctx context.Context, message io.Reader) ([]byte, error) {
++	args := []string{"--detach-sign", "--armor"}
++	if s.key != "" {
++		args = append(args, "--local-user", s.key)
++	}
++
++	cmd := exec.CommandContext(ctx, "gpg", args...)
++	cmd.Stdin = message
++
++	output, err := cmd.Output()
++	if err != nil {
++		var exitError *exec.ExitError
++		if errors.As(err, &exitError) {
++			return nil, errors.Join(errors.New("could not sign commit with gpg: "+strings.TrimSpace(string(exitError.Stderr))), err)
++		}
++
++		return nil, errors.Join(errors.New("could not sign commit with gpg"), err)
++	}
++
++	return output, nil
++}
+diff --git a/cmd/pledge/cmd/signer_noop.go b/cmd/pledge/cmd/signer_noop.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..edde217ad089553d8c72c097dd0f564b34471f38
+--- /dev/null
++++ b/cmd/pledge/cmd/signer_noop.go
+@@ -0,0 +1,18 @@
++package cmd
++
++import (
++	"context"
++	"io"
++
++	"github.com/go-git/go-git/v6"
++)
++
++type noopSigner struct{}
++
++func newNoopSigner() git.Signer {
++	return noopSigner{}
++}
++
++func (noopSigner) Sign(_ context.Context, _ io.Reader) ([]byte, error) {
++	return nil, nil
++}
+diff --git a/cmd/pledge/cmd/submit.go b/cmd/pledge/cmd/submit.go
+index 310d4e8fe824a155eee41599bbb3cfbec36ab226..7f4290d7bf198c723f10c5ca3cfa1a7fdf30e982 100644
+--- a/cmd/pledge/cmd/submit.go
++++ b/cmd/pledge/cmd/submit.go
+@@ -13,7 +13,6 @@
+ 	"github.com/go-git/go-git/v6"
+ 	"github.com/go-git/go-git/v6/plumbing/object"
+ 	"github.com/go-git/go-git/v6/plumbing/transport"
+-	"github.com/pojntfx/the-commitment/pkg/pgp"
+ 	"github.com/spf13/cobra"
+ 	"github.com/spf13/viper"
+ )
+@@ -172,23 +171,15 @@ 			if err != nil {
+ 				return err
+ 			}
+ 
+-			var signer git.Signer
++			signer := newNoopSigner()
+ 			if viper.GetBool(signKeyKey) {
+-				var keyID *string
+-				if v := viper.GetString(keyKey); v != "" {
+-					keyID = &v
+-				}
+-
+-				commitLog = commitLog.With("keyID", keyID)
++				key := viper.GetString(keyKey)
+ 
+-				commitLog.DebugContext(ctx, "Reading private key to sign commit for patch with")
++				commitLog = commitLog.With("key", key)
+ 
+-				secretKey, err := pgp.GetPGPSecretKey(ctx, keyID)
+-				if err != nil {
+-					return err
+-				}
++				commitLog.DebugContext(ctx, "Signing commit for patch with gpg")
+ 
+-				signer = pgpSigner{entity: secretKey.GetEntity()}
++				signer = newGPGSigner(key)
+ 			}
+ 
+ 			commitLog.DebugContext(ctx, "Committing patch file with original commit info")
+diff --git a/go.mod b/go.mod
+index 484fd056771186642073b592f0a7ff5a4a01750c..5c63fc88d3c5259b02d90cfad271c8ee77d3885d 100644
+--- a/go.mod
++++ b/go.mod
+@@ -3,30 +3,25 @@
+ go 1.27.0
+ 
+ require (
+-	github.com/ProtonMail/go-crypto v1.5.2
+-	github.com/ProtonMail/gopenpgp/v2 v2.11.1
+ 	github.com/adrg/xdg v0.5.3
+ 	github.com/go-git/go-git/v6 v6.0.0-beta.2
+-	github.com/gsterjov/go-libsecret v0.0.0-20161001094733-a6f4afe4910c
+ 	github.com/spf13/cobra v1.10.2
+ 	github.com/spf13/viper v1.21.0
+ )
+ 
+ require (
+ 	github.com/Microsoft/go-winio v0.6.4 // indirect
+-	github.com/ProtonMail/go-mime v0.0.0-20230322103455-7d82a3887f2f // indirect
++	github.com/ProtonMail/go-crypto v1.5.2 // indirect
+ 	github.com/cloudflare/circl v1.6.5 // indirect
+ 	github.com/emirpasic/gods v1.18.1 // indirect
+ 	github.com/fsnotify/fsnotify v1.10.1 // indirect
+ 	github.com/go-git/gcfg/v2 v2.0.3 // indirect
+ 	github.com/go-git/go-billy/v6 v6.0.0-beta.1 // indirect
+ 	github.com/go-viper/mapstructure/v2 v2.5.0 // indirect
+-	github.com/godbus/dbus v4.1.0+incompatible // indirect
+ 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
+ 	github.com/kevinburke/ssh_config v1.6.0 // indirect
+ 	github.com/pelletier/go-toml/v2 v2.4.3 // indirect
+ 	github.com/pjbgf/sha1cd v0.8.0 // indirect
+-	github.com/pkg/errors v0.9.1 // indirect
+ 	github.com/sagikazarmark/locafero v0.12.0 // indirect
+ 	github.com/sergi/go-diff v1.4.5 // indirect
+ 	github.com/spf13/afero v1.16.1 // indirect
+diff --git a/go.sum b/go.sum
+index 01b7ff6f9dc47eec234f39c31d6883c9c6546b3f..db811b14f0cdefbf48204a50afd73ff7c333eef7 100644
+--- a/go.sum
++++ b/go.sum
+@@ -2,10 +2,6 @@ github.com/Microsoft/go-winio v0.6.4 h1:kJF2pamtYCWXf0xAT8sAkwKC0pMl2HYBrRPHAqyUc+g=
+ github.com/Microsoft/go-winio v0.6.4/go.mod h1:1xl5JXG4ze/m74GH6Dc4Mwxfc3VL5siRVQjIAlHH07U=
+ github.com/ProtonMail/go-crypto v1.5.2 h1:cucYnvqcY7UOXVD//mSyjeaPY0SSN3v5cDkYPxumINk=
+ github.com/ProtonMail/go-crypto v1.5.2/go.mod h1:/RaSu30DaKO4RY+XdV/ACcCcZkGr7AhUIduq5sjzzCo=
+-github.com/ProtonMail/go-mime v0.0.0-20230322103455-7d82a3887f2f h1:tCbYj7/299ekTTXpdwKYF8eBlsYsDVoggDAuAjoK66k=
+-github.com/ProtonMail/go-mime v0.0.0-20230322103455-7d82a3887f2f/go.mod h1:gcr0kNtGBqin9zDW9GOHcVntrwnjrK+qdJ06mWYBybw=
+-github.com/ProtonMail/gopenpgp/v2 v2.11.1 h1:Pr1AF5CZZ/iEvZeLQkNCu5aQcUZaPVrzjgVpdfbTUhM=
+-github.com/ProtonMail/gopenpgp/v2 v2.11.1/go.mod h1:yWyFrTu87WwVgtYsRgNmqbesz0nNYFS4CtldtB3lM68=
+ github.com/adrg/xdg v0.5.3 h1:xRnxJXne7+oWDatRhR1JLnvuccuIeCoBu2rtuLqQB78=
+ github.com/adrg/xdg v0.5.3/go.mod h1:nlTsY+NNiCBGCK2tpm09vRqfVzrc2fLmXGpBLF0zlTQ=
+ github.com/anmitsu/go-shlex v0.0.0-20200514113438-38f4b401e2be h1:9AeTilPcZAjCFIImctFaOjnTIavg87rW78vTPkQqLI8=
+@@ -35,12 +31,8 @@ github.com/go-git/go-git/v6 v6.0.0-beta.2 h1:xPClEAR83zK7f63A0YS+QnECgeQl+GvsAD7UkJKqDEo=
+ github.com/go-git/go-git/v6 v6.0.0-beta.2/go.mod h1:U8gYDezgjxZN/TRHewlAXfwNUHGiH4GPW/kuPa/aCtg=
+ github.com/go-viper/mapstructure/v2 v2.5.0 h1:vM5IJoUAy3d7zRSVtIwQgBj7BiWtMPfmPEgAXnvj1Ro=
+ github.com/go-viper/mapstructure/v2 v2.5.0/go.mod h1:oJDH3BJKyqBA2TXFhDsKDGDTlndYOZ6rGS0BRZIxGhM=
+-github.com/godbus/dbus v4.1.0+incompatible h1:WqqLRTsQic3apZUK9qC5sGNfXthmPXzUZ7nQPrNITa4=
+-github.com/godbus/dbus v4.1.0+incompatible/go.mod h1:/YcGZj5zSblfDWMMoOzV4fas9FZnQYTkDnsGvmh2Grw=
+ github.com/google/go-cmp v0.6.0 h1:ofyhxvXcZhMsU5ulbFiLKl/XBFqE1GSq7atu8tAmTRI=
+ github.com/google/go-cmp v0.6.0/go.mod h1:17dUlkBOakJ0+DkrSSNjCkIjxS6bF9zb3elmeNGIjoY=
+-github.com/gsterjov/go-libsecret v0.0.0-20161001094733-a6f4afe4910c h1:6rhixN/i8ZofjG1Y75iExal34USq5p+wiN1tpie8IrU=
+-github.com/gsterjov/go-libsecret v0.0.0-20161001094733-a6f4afe4910c/go.mod h1:NMPJylDgVpX0MLRlPy15sqSwOFv/U1GZ2m21JhFfek0=
+ github.com/inconshreveable/mousetrap v1.1.0 h1:wN+x4NVGpMsO7ErUn/mUI3vEoE6Jt13X2s0bqwp9tc8=
+ github.com/inconshreveable/mousetrap v1.1.0/go.mod h1:vpF70FUmC8bwa3OWnCshd2FqLfsEA9PFc4w1p2J65bw=
+ github.com/kevinburke/ssh_config v1.6.0 h1:J1FBfmuVosPHf5GRdltRLhPJtJpTlMdKTBjRgTaQBFY=
+@@ -56,8 +48,6 @@ github.com/pelletier/go-toml/v2 v2.4.3 h1:GTRvJQutkOSftxIFD5xw9aepkYNuPWmVJpffdDPYVpY=
+ github.com/pelletier/go-toml/v2 v2.4.3/go.mod h1:2gIqNv+qfxSVS7cM2xJQKtLSTLUE9V8t9Stt+h56mCY=
+ github.com/pjbgf/sha1cd v0.8.0 h1:DaMqV3j5helL3+K5evP+0WuAc/FFrzZJhOkSKjFrkBU=
+ github.com/pjbgf/sha1cd v0.8.0/go.mod h1:pKR5Li+qTCo+ebqITZfwPlJGoCFCvSO00qxjbNtTUFQ=
+-github.com/pkg/errors v0.9.1 h1:FEBLx1zS214owpjy7qsBeixbURkuhQAwrK5UwLGTwt4=
+-github.com/pkg/errors v0.9.1/go.mod h1:bwawxfHBFNV+L2hUp1rHADufV3IMtnDRdf1r5NINEl0=
+ github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
+ github.com/rogpeppe/go-internal v1.9.0 h1:73kH8U+JUqXU8lRuOHeVHaa/SZPifC7BkcraZVejAe8=
+ github.com/rogpeppe/go-internal v1.9.0/go.mod h1:WtVeX8xhTBvf0smdhujwtBcq4Qrzq/fJaraNFVN+nFs=
+@@ -83,52 +73,21 @@ github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
+ github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
+ github.com/subosito/gotenv v1.6.0 h1:9NlTDc1FTs4qu0DDq7AEtTPNw6SVm7uBMsUCUjABIf8=
+ github.com/subosito/gotenv v1.6.0/go.mod h1:Dk4QP5c2W3ibzajGcXpNraDfq2IrhjMIvMSWPKKo0FU=
+-github.com/yuin/goldmark v1.4.13/go.mod h1:6yULJ656Px+3vBD8DxQVa3kxgyrAnzto9xy5taEt/CY=
+ go.yaml.in/yaml/v3 v3.0.4/go.mod h1:DhzuOOF2ATzADvBadXxruRBLzYTpT36CKvDb3+aBEFg=
+ go.yaml.in/yaml/v3 v3.0.6 h1:zcDfvjXEqTQmpjniUBLc91xYJMB2c4QOFxEF/LCEckM=
+ go.yaml.in/yaml/v3 v3.0.6/go.mod h1:HVTZu1O7/Vkt2N+BFy8Zza+lnLsABggaTM2ZpNIGuKg=
+-golang.org/x/crypto v0.0.0-20190308221718-c2843e01d9a2/go.mod h1:djNgcEr1/C05ACkg1iLfiJU5Ep61QUkGW8qpdssI0+w=
+-golang.org/x/crypto v0.0.0-20210921155107-089bfa567519/go.mod h1:GvvjBRRGRdwPK5ydBHafDWAxML/pGHZbMvKqRZ5+Abc=
+ golang.org/x/crypto v0.61.0 h1:+NM0C+V6ik1W6g+IfnOCluS/oMe9xRcsUPWL5QRmLqU=
+ golang.org/x/crypto v0.61.0/go.mod h1:TGXmdml0XUWQoOrnHpTCpkjJrNiVRC+uPNmK7V7E5Zs=
+-golang.org/x/mod v0.6.0-dev.0.20220419223038-86c51ed26bb4/go.mod h1:jJ57K6gSWd91VN4djpZkiMVwK6gcyfeH4XE8wZrZaV4=
+-golang.org/x/mod v0.8.0/go.mod h1:iBbtSCu2XBx23ZKBPSOrRkjjQPZFPuis4dIYUhu/chs=
+-golang.org/x/net v0.0.0-20190620200207-3b0461eec859/go.mod h1:z5CRVTTTmAJ677TzLLGU+0bjPO0LkuOLi4/5GtJWs/s=
+-golang.org/x/net v0.0.0-20210226172049-e18ecbb05110/go.mod h1:m0MpNAwzfU5UDzcl9v0D8zg8gWTRqZa9RBIspLL5mdg=
+-golang.org/x/net v0.0.0-20220722155237-a158d28d115b/go.mod h1:XRhObCWvk6IyKnWLug+ECip1KBveYUHfp+8e9klMJ9c=
+-golang.org/x/net v0.6.0/go.mod h1:2Tu9+aMcznHK/AK1HMvgo6xiTLG5rD5rZLDS+rp2Bjs=
+ golang.org/x/net v0.65.0 h1:NiZK95UyWpPSIeZVsl5H2z+a8qIkbdgqW0FklA2Bpmw=
+ golang.org/x/net v0.65.0/go.mod h1:ZX1VKpGHFtZWlJzoohc4zR6CQMLvEsAdDFWxAOLWRwQ=
+-golang.org/x/sync v0.0.0-20190423024810-112230192c58/go.mod h1:RxMgew5VJxzue5/jJTE5uejpjVlOe/izrB70Jof72aM=
+-golang.org/x/sync v0.0.0-20220722155255-886fb9371eb4/go.mod h1:RxMgew5VJxzue5/jJTE5uejpjVlOe/izrB70Jof72aM=
+-golang.org/x/sync v0.1.0/go.mod h1:RxMgew5VJxzue5/jJTE5uejpjVlOe/izrB70Jof72aM=
+ golang.org/x/sync v0.25.0 h1:dJnifr0nMV8/SBnBvdo4eSGGnrc3O4FFx6IqvtLcmRs=
+ golang.org/x/sync v0.25.0/go.mod h1:sUUOizhqBxiL6pEWpqNLUiaJn1ShEbZ6BBqskPbjZm0=
+-golang.org/x/sys v0.0.0-20190215142949-d0b11bdaac8a/go.mod h1:STP8DvDyc/dI5b8T5hshtkjS+E42TnysNCUPdjciGhY=
+-golang.org/x/sys v0.0.0-20201119102817-f84b799fce68/go.mod h1:h1NjWce9XRLGQEsW7wpKNCjG9DtNlClVuFLEZdDNbEs=
+-golang.org/x/sys v0.0.0-20210615035016-665e8c7367d1/go.mod h1:oPkhp1MJrh7nUepCBck5+mAzfO9JrbApNNgaTdGDITg=
+-golang.org/x/sys v0.0.0-20220520151302-bc2c85ada10a/go.mod h1:oPkhp1MJrh7nUepCBck5+mAzfO9JrbApNNgaTdGDITg=
+-golang.org/x/sys v0.0.0-20220722155257-8c9f86f7a55f/go.mod h1:oPkhp1MJrh7nUepCBck5+mAzfO9JrbApNNgaTdGDITg=
+-golang.org/x/sys v0.5.0/go.mod h1:oPkhp1MJrh7nUepCBck5+mAzfO9JrbApNNgaTdGDITg=
+ golang.org/x/sys v0.51.0 h1:GiQbI5SIsPK6ijvHbEJTccHfVpu1NeUOzk2I0ojkU/s=
+ golang.org/x/sys v0.51.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=
+-golang.org/x/term v0.0.0-20201126162022-7de9c90e9dd1/go.mod h1:bj7SfCRtBDWHUb9snDiAeCFNEtKQo2Wmx5Cou7ajbmo=
+-golang.org/x/term v0.0.0-20210927222741-03fcf44c2211/go.mod h1:jbD1KX2456YbFQfuXm/mYQcufACuNUgVhRMnK/tPxf8=
+-golang.org/x/term v0.5.0/go.mod h1:jMB1sMXY+tzblOD4FWmEbocvup2/aLOaQEp7JmGp78k=
+ golang.org/x/term v0.49.0 h1:oW3KVlANijdXEC55bgoaNdUeP5RwPj3Wlfc+I41q3+U=
+ golang.org/x/term v0.49.0/go.mod h1:98Ti7e/jKtf56IfbLHjzwo63eyvRZGwnEtVJcqzstEM=
+-golang.org/x/text v0.3.0/go.mod h1:NqM8EUOU14njkJ3fqMW+pc6Ldnwhi/IjpwHt7yyuwOQ=
+-golang.org/x/text v0.3.3/go.mod h1:5Zoc/QRtKVWzQhOtBMvqHzDpF6irO9z98xDceosuGiQ=
+-golang.org/x/text v0.3.7/go.mod h1:u+2+/6zg+i71rQMx5EYifcz6MCKuco9NR6JIITiCfzQ=
+-golang.org/x/text v0.7.0/go.mod h1:mrYo+phRRbMaCq/xk9113O4dZlRixOauAjOtrjsXDZ8=
+-golang.org/x/text v0.8.0/go.mod h1:e1OnstbJyHTd6l/uOt8jFFHp6TRDWZR/bV3emEE/zU8=
+ golang.org/x/text v0.45.0 h1:cld7bVBlRl50y3P0xk8sJHwwJGrV9w1Nl2dBJV9SHvs=
+ golang.org/x/text v0.45.0/go.mod h1:HyjXI45nxFL2/k49Jgo8aVuS9htpab6JRFtRaNntmaU=
+-golang.org/x/tools v0.0.0-20180917221912-90fa682c2a6e/go.mod h1:n7NCudcB/nEzxVGmLbDWY5pfWTLqBcC2KZ6jyYvM4mQ=
+-golang.org/x/tools v0.0.0-20191119224855-298f0cb1881e/go.mod h1:b+2E5dAYhXwXZwtnZ6UAqBI28+e2cm9otk0dWdXHAEo=
+-golang.org/x/tools v0.1.12/go.mod h1:hNGJHUnrk76NpqgfD5Aqm5Crs+Hm0VOH/i9J2+nxYbc=
+-golang.org/x/tools v0.6.0/go.mod h1:Xwgl3UAJ/d3gWutnCtw505GrjyAbvKui8lOU390QaIU=
+-golang.org/x/xerrors v0.0.0-20190717185122-a985d3407aa7/go.mod h1:I/5z698sn9Ka8TeJc9MKroUUfqBBauWjQqLJ2OPfmY0=
+ gopkg.in/check.v1 v0.0.0-20161208181325-20d25e280405/go.mod h1:Co6ibVJAznAaIkqp8huTwlJQCZ016jof/cbN4VW5Yz0=
+ gopkg.in/check.v1 v1.0.0-20190902080502-41f04d3bba15/go.mod h1:Co6ibVJAznAaIkqp8huTwlJQCZ016jof/cbN4VW5Yz0=
+ gopkg.in/yaml.v2 v2.2.2/go.mod h1:hI93XBmqTisBFMUTm0b8Fm+jr3Dg1NNxqwp+5A1VGuI=
+diff --git a/pkg/pgp/key.go b/pkg/pgp/key.go
+deleted file mode 100644
+index 8072b736fd3426bbc7831ef1e820fc61a7dbf27a..0000000000000000000000000000000000000000
+--- a/pkg/pgp/key.go
++++ /dev/null
+@@ -1,34 +0,0 @@
+-package pgp
+-
+-import (
+-	"context"
+-	"errors"
+-	"fmt"
+-	"os/exec"
+-	"strings"
+-
+-	"github.com/ProtonMail/gopenpgp/v2/crypto"
+-)
+-
+-// GetPGPSecretKey gets a secret key by it's key ID and unlocks it
+-// If keyID is nil, then the default/first secret key will be used
+-func GetPGPSecretKey(ctx context.Context, keyID *string) (*crypto.Key, error) {
+-	secretKeyID, password, err := getPGPSecretKeyIDAndPassword(keyID)
+-	if err != nil {
+-		panic(err)
+-	}
+-
+-	cmd := exec.CommandContext(ctx, "gpg", "--export-secret-keys", "--armor", "--pinentry-mode", "loopback", "--passphrase-fd", "0", secretKeyID)
+-	cmd.Stdin = strings.NewReader(password)
+-	output, err := cmd.Output()
+-	if err != nil {
+-		return nil, errors.Join(fmt.Errorf("could not export secret key: %s", output), err)
+-	}
+-
+-	lockedKey, err := crypto.NewKeyFromArmored(string(output))
+-	if err != nil {
+-		return nil, err
+-	}
+-
+-	return lockedKey.Unlock([]byte(password))
+-}
+diff --git a/pkg/pgp/keyid.go b/pkg/pgp/keyid.go
+deleted file mode 100644
+index 1a9935580a7bfd2814cc9bbfbdec8d8e84111fb5..0000000000000000000000000000000000000000
+--- a/pkg/pgp/keyid.go
++++ /dev/null
+@@ -1,31 +0,0 @@
+-package pgp
+-
+-import (
+-	"bytes"
+-	"errors"
+-	"os/exec"
+-)
+-
+-var (
+-	ErrPGPKeyNotFound = errors.New("PGP key not found")
+-)
+-
+-func getKeyIDForKeygrip(keygrip string) (string, error) {
+-	output, err := exec.Command("gpg", "--list-keys", "--with-colons", "--with-keygrip").Output()
+-	if err != nil {
+-		panic(err)
+-	}
+-
+-	lines := bytes.Split(output, []byte("\n"))
+-	for i, line := range lines {
+-		if bytes.Contains(line, []byte(keygrip)) {
+-			for j := i - 1; j >= 0; j-- {
+-				if bytes.HasPrefix(lines[j], []byte("pub:")) {
+-					return string(bytes.Split(lines[j], []byte(":"))[4]), nil
+-				}
+-			}
+-		}
+-	}
+-
+-	return "", ErrPGPKeyNotFound
+-}
+diff --git a/pkg/pgp/password.go b/pkg/pgp/password.go
+deleted file mode 100644
+index d70fcb554576b7b709d5ad39a14fe18d10ae6be5..0000000000000000000000000000000000000000
+--- a/pkg/pgp/password.go
++++ /dev/null
+@@ -1,80 +0,0 @@
+-package pgp
+-
+-import (
+-	"errors"
+-	"strings"
+-
+-	"github.com/gsterjov/go-libsecret"
+-)
+-
+-const (
+-	gpgLabelPrefix = "GnuPG: n/"
+-)
+-
+-var (
+-	ErrNoPGPKeysFound = errors.New("no PGP keys found")
+-)
+-
+-func getPGPSecretKeyIDAndPassword(keyID *string) (secretKeyID string, password string, err error) {
+-	service, err := libsecret.NewService()
+-	if err != nil {
+-		return "", "", err
+-	}
+-
+-	session, err := service.Open()
+-	if err != nil {
+-		return "", "", err
+-	}
+-
+-	collections, err := service.Collections()
+-	if err != nil {
+-		return "", "", err
+-	}
+-
+-	secretKeyCandidates := 0
+-	for _, collection := range collections {
+-		if err := service.Unlock(&collection); err != nil {
+-			return "", "", err
+-		}
+-
+-		items, err := collection.Items()
+-		if err != nil {
+-			return "", "", err
+-		}
+-
+-		for _, item := range items {
+-			label, err := item.Label()
+-			if err != nil {
+-				return "", "", err
+-			}
+-
+-			if !strings.HasPrefix(label, gpgLabelPrefix) {
+-				continue
+-			}
+-
+-			keygrip := strings.TrimPrefix(label, gpgLabelPrefix)
+-
+-			secretKeyID, err := getKeyIDForKeygrip(keygrip)
+-			if err != nil {
+-				return "", "", err
+-			}
+-
+-			if keyID != nil && *keyID != secretKeyID {
+-				continue
+-			}
+-
+-			secret, err := item.GetSecret(session)
+-			if err != nil {
+-				return "", "", err
+-			}
+-
+-			return secretKeyID, string(secret.Value), nil
+-		}
+-	}
+-
+-	if secretKeyCandidates <= 0 {
+-		return "", "", ErrNoPGPKeysFound
+-	}
+-
+-	return "", "", ErrPGPKeyNotFound
+-}
+
