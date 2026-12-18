@@ -1,0 +1,103 @@
+From 974d1045ecc83ac22f8367087941f49bc2c4b9c5 Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Sat, 19 Dec 2026 00:49:30 +0100
+Subject: [PATCH] feat: Support adding more than one public SSH key
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/.env b/.env
+index 280aadfb51804b40784be1c026609773be1aaead..1f924d22ba70ff7bb7e4e60b556e28cf7d7541fc 100644
+--- a/.env
++++ b/.env
+@@ -1,7 +1,7 @@
+ export AWS_ACCESS_KEY_ID=
+ export AWS_SECRET_ACCESS_KEY=
+ export TF_VAR_hetzner_api_key=
+-export TF_VAR_ssh_public_key="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEwIx/dRJkK0xPD15TRAPOEsklWV/JguGpf+p9h4dQUj pojntfx@fels-asus-proart-px13"
++export TF_VAR_ssh_public_key='["ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAACAQDeTgQEdJKq5rA7CYn8ll7SdtNuJP0a6KzOym2G5sj2YCEcrGsjzi8ssuyBXyroClhW20MT5LsAzlARoVKqPSiZRjOvud+oQpfCHtoqaxPNZMV+QZxrUI1L92DrBq9tct9JCwLfIAnGbNkIk95X3QJpF3Ni1m1oHibY047/EY3h7eg+h/KCwzYIP+6X7Por40S94PACfckYg6oWgw1DYokwQhBBVOtLqYNRt/kYhKvZQze/fxJ45Ajwuuc+TkHSDkRla7ykYfei0pq0Hi1gVC7z5F1tqkTCm1xgtpYznXTAykbVkKcfnHZiHuVHPLmndNTJ3jLCyYUTOK4Ayj6mvHgD8B/cr6pwcjO6edh7JKImSkg47vS+HO3/BvJWIt5epjfZMJJpnQ6zlDdUGRHuZEbOH8XvBtuvtDW/8eHuT04/lOKYt4KmuWTW+0G8LVUQAwnl8mxV+MSV2g6IwgUTXk4/3luAjGl3EelzP0eDFCIoQ3IraROwPYVeBnaW/1spf3hafETUpXtuCfnLjjUhNPIrboTc1Y4WZgPxQ4l3D9EQ8x2aLr3Azaw6qHiNcRN5v95OW15uhq8+T0P33yFFbFMoROSMA9aS8i/NRG7KPfB3Qcup1NFZpJNXD8XSVpbj5gkzltKXRlLAvLVcPoqaLjpssyiFQ84uCLgPRLIsV0mVrQ==", "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAACAQCUnZYXIhabq0Mxb9FNUH4lxYGT3YRDr3q3k9ZZzYRgTnU7iFVGE+m2UZ90AnmwmnpSZB1gf4E/Cy4Tm0Edh8VZpXwXFGTlF8rP3x0jIrxv9qvKatbRhuqiE89osLqL5n1zcI36UyilT369i1CnWo6B+bF7ZIRyEI+uMbMf1vPyV8BbvcVWWrC6jNJoLOZoW58sfV2QcOw0iBYoWoq463JH7G3rtw5hK4ecuL2Zhb+4/hutQYt8RwnkmVGaPKe1ZOhCIn3QzEzj/KDJQ65N9DOXI+pCu3Wg67h238Cr++pN7AHWnQDA2ycGhoTEl+RSqgP3IflPgDmaeeUqQBGD79MrT2tZnN7eErKtsECvIKTs8z32ptWMrWVOpiPMJTyqUQvzdyc4wt/cCKnyUiErm323xLL2gdSl/sWP6jDAJ956lUuZazXBYfB85DRzwVjROjbihtS/jmziloeTbr0/40GCY/yQCeTzSrUsmH+h+LFOqOKAqNK16xR7uCrXB31/XkRd66J6t5kfOjy8PNOO4M9s+uoSKlVtrsUbgF88WYDznC7bWQxaqbTeDCkUCfWmWlKii2i1kNsHdQvWItl4d41G7XfHiJvNsE7nXI8Cl7OJqLEgj8H6YEWZ4/806ght1fygr4HPGwq811m6Glmx5bB1hvUaFnQxIMPtjVgXDkcYgQ=="]'
+ export FORGEJO_ADMIN_INITIAL_PASSWORD=""
+ export FORGEJO_GENESIS_INITIAL_PASSWORD=""
+ export FORGEJO_RUNNER_SHARED_SECRET="" # openssl rand -hex 20
+diff --git a/config/cloud-init.yaml b/config/cloud-init.yaml
+index 9c53f3e1c2b4873e723c1887129d43833f244d85..f6e5e9712cbf4a9098fe1be5c2a6e34cd30f5215 100644
+--- a/config/cloud-init.yaml
++++ b/config/cloud-init.yaml
+@@ -6,7 +6,9 @@     groups: wheel
+     shell: /bin/bash
+     sudo: ALL=(ALL) NOPASSWD:ALL
+     ssh_authorized_keys:
+-      - ${ssh_public_key}
++%{ for key in ssh_public_key ~}
++      - ${key}
++%{ endfor ~}
+ 
+ ssh_pwauth: false
+ disable_root: true
+diff --git a/main.tofu b/main.tofu
+index 9346a276d8241a9feecd9c44c0a61f8564bd85f2..d4a6b7ae3352ab99a2a8a54fbd6f6b1a809ec532 100644
+--- a/main.tofu
++++ b/main.tofu
+@@ -51,9 +51,18 @@   }
+ }
+ 
+ resource "hcloud_ssh_key" "pojntfx" {
+-  name = "${local.name_prefix}pojntfx"
++  name       = "${local.name_prefix}pojntfx"
++  public_key = var.ssh_public_key[0]
++}
+ 
+-  public_key = var.ssh_public_key
++resource "hcloud_ssh_key" "pojntfx_additional" {
++  for_each = {
++    for index, key in var.ssh_public_key : tostring(index) => key
++    if index > 0
++  }
++
++  name       = "${local.name_prefix}pojntfx-${each.key}"
++  public_key = each.value
+ }
+ 
+ resource "hcloud_server" "vanlug_main" {
+@@ -63,7 +72,10 @@
+   image       = "alma-10"
+   server_type = "cpx22"
+ 
+-  ssh_keys     = [hcloud_ssh_key.pojntfx.id]
++  ssh_keys = concat(
++    [hcloud_ssh_key.pojntfx.id],
++    [for key in hcloud_ssh_key.pojntfx_additional : key.id]
++  )
+   firewall_ids = [hcloud_firewall.vanlug_main.id]
+ 
+   backups = true
+@@ -93,7 +105,10 @@
+   image       = "alma-10"
+   server_type = "cpx22"
+ 
+-  ssh_keys     = [hcloud_ssh_key.pojntfx.id]
++  ssh_keys = concat(
++    [hcloud_ssh_key.pojntfx.id],
++    [for key in hcloud_ssh_key.pojntfx_additional : key.id]
++  )
+   firewall_ids = [hcloud_firewall.vanlug_main.id]
+ 
+   # No backups or deletion protection for the Forgejo runner
+diff --git a/variables.tofu b/variables.tofu
+index 081b312ee4148a0f9e72615fb5aa67ec17714958..ce42068e770759a44966f7ead83ef1edb9d0637f 100644
+--- a/variables.tofu
++++ b/variables.tofu
+@@ -1,6 +1,11 @@
+ variable "ssh_public_key" {
+-  description = "SSH public key"
+-  type        = string
++  description = "SSH public keys"
++  type        = list(string)
++
++  validation {
++    condition     = length(var.ssh_public_key) > 0
++    error_message = "At least one SSH public key is required."
++  }
+ }
+ 
+ variable "ssh_setup_user" {
+
