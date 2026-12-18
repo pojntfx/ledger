@@ -1,0 +1,1303 @@
+From be8270bc5330d10067c3941640b0ed93035a6a57 Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Fri, 18 Dec 2026 23:15:32 +0100
+Subject: [PATCH] refactor: Move API widgets to custom elements
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/assets/js/bluesky-feed.js b/assets/js/bluesky-feed.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..4f60d6438838a8dcf1828cafd781a0e9d3922539
+--- /dev/null
++++ b/assets/js/bluesky-feed.js
+@@ -0,0 +1,107 @@
++const itemTemplate = document.createElement("template");
++itemTemplate.innerHTML = [
++  "<li>",
++  '<a class="pf-v6-c-card pf-m-plain pf-m-clickable pf-v6-u-color-100 pf-v6-display-flex pf-v6-u-flex-direction-column pf-m-align-items-flex-start pf-v6-c-card__body pf-v6-u-p-md pf-v6-x-m-no-decoration" target="_blank" data-slot="link">',
++  '<div class="pf-v6-u-mb-sm pf-v6-l-flex pf-m-align-items-center">',
++  '<img class="pf-v6-c-avatar pf-v6-x-c-avatar--social pf-v6-u-mr-sm" data-slot="avatar" />',
++  '<div class="pf-v6-u-display-flex pf-v6-u-flex-direction-column">',
++  '<span class="pf-v6-x-c-avatar--social__suffix--end" data-slot="display-name"></span>',
++  '<span class="pf-v6-u-color-200 pf-v6-x-c-avatar--social__suffix--center" data-slot="username"></span>',
++  '<span class="pf-v6-u-color-200 pf-v6-x-c-avatar--social__suffix--end" data-slot="timestamp"></span>',
++  "</div>",
++  "</div>",
++  '<div class="pf-v6-u-w-100">',
++  '<div class="pf-v6-u-py-sm pf-v6-x-u-overflow-x-auto" data-slot="body"></div>',
++  '<div class="pf-v6-l-gallery pf-m-gutter pf-v6-u-my-sm" data-slot="media"></div>',
++  '<div class="pf-v6-l-flex pf-m-justify-content-space-around pf-m-align-items-center pf-v6-u-color-200 pf-v6-u-mt-sm">',
++  '<span class="pf-v6-l-flex pf-m-align-items-center pf-m-space-items-sm"><i class="fas fa-comments"></i><span data-slot="replies"></span></span>',
++  '<span class="pf-v6-l-flex pf-m-align-items-center pf-m-space-items-sm"><i class="fas fa-retweet"></i><span data-slot="reblogs"></span></span>',
++  '<span class="pf-v6-l-flex pf-m-align-items-center pf-m-space-items-sm"><i class="fas fa-heart"></i><span data-slot="favorites"></span></span>',
++  "</div>",
++  "</div>",
++  "</a>",
++  "</li>",
++].join("");
++
++const renderItem = (tweet, feed) => {
++  const clone = itemTemplate.content.cloneNode(true);
++  const $ = (slot) => clone.querySelector(`[data-slot="${slot}"]`);
++
++  $("link").href = tweet.url;
++
++  $("avatar").src = feed.userProfilePictureURL;
++  $("avatar").alt = `Profile picture of ${feed.userDisplayName}`;
++
++  $("display-name").innerText = feed.userDisplayName;
++  $("username").innerText = " @" + feed.username;
++  $("timestamp").innerText = new Date(tweet.timestamp).toLocaleString();
++
++  $("body").innerHTML = tweet.body;
++
++  const gallery = $("media");
++  if (tweet.media.length > 0) {
++    tweet.media.slice(0, 2).forEach((media) => {
++      const el = document.createElement("div");
++      el.classList.add("pf-v6-l-gallery__item");
++
++      let attachment;
++      if (media.isVideo) {
++        attachment = document.createElement("video");
++        attachment.controls = true;
++      } else {
++        attachment = document.createElement("img");
++        attachment.alt = media.altText;
++      }
++
++      attachment.src = media.url;
++      attachment.classList.add("pf-v6-u-w-100");
++
++      el.appendChild(attachment);
++
++      gallery.appendChild(el);
++    });
++  } else {
++    gallery.remove();
++  }
++
++  $("replies").textContent = tweet.repliesCount;
++  $("reblogs").textContent = tweet.reblogsCount;
++  $("favorites").textContent = tweet.favoritesCount;
++
++  return clone;
++};
++
++customElements.define(
++  "bluesky-feed",
++  class extends HTMLElement {
++    async connectedCallback() {
++      if (this.hasAttribute("construction")) return;
++
++      const api = this.getAttribute("api");
++      const username = this.getAttribute("username");
++
++      const blueskyFeed = await (
++        await fetch(`${api}/bluesky?username=${encodeURIComponent(username)}`)
++      ).json();
++
++      this.querySelector(".twitterfeed__user__url > img").src =
++        "https://img.shields.io/badge/@" +
++        (blueskyFeed.username.length > 13
++          ? blueskyFeed.username.substring(0, 13) + " …"
++          : blueskyFeed.username) +
++        "-" +
++        blueskyFeed.userFollowerCount +
++        "-%230085ff?style=social&logo=data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAACyElEQVRYR61XvWpUQRT+zsU0Kgg+hJW1jeBLSLDTQnAVEY1BQkQUEYXgT28ZuyC+hBAQaysfwiraJMx4Zu6du+eenTMzd9kpstmdOX/f+Seks+0v4yLuoMMteFwF/Hm+ongd/vrxW08Rvrcffk3/+PkvpjvCCQ7xlf4k1sBtfwVb+Mxcr/PDc/zZC06Ccgq0C1++9OTZmDP+4RinWOAL/SYEyy/hG1/cgPddlq9l/VLNJUL6rTRkAJQ/HP/8ndG4Sbjrd/iHA+awNQpPjHPMEvRSeM4lCbWcRZGWTuHcHuGe/8GaXIuwSyItYC3IFdGEJ7vD4ydh4U9Y+IVJYOWEW9DWFEt0WXr6S7jvgj/a7S1BW1Nm9Z5hf+BCZNpplQu0SWAZMMdYYWJGunQID1mBTZ013ER4NChQIpYqWtFvObEYAwGjx6yAhYHlGl2Y5mIo6AlPGl1Qg7d2b7iZsCMU0BZbdUG7pFj9hGTNL3QI7CoEZBWsBacUvE56hiTBs5ILFNcmIepRxTWEPUOBSFiAw+oJuqikd6HNpf+FUoR9z1kQnTE9o4AZFlnNq9DOCc+D9EEBaZVUIDwZClu2Z0jBOiV1Z1UyCC8qpTjh0uL/ljeKH+FlYx2oZcTs+15bwiuBwJx5YOLvRtNXYiSMIK+NQpTjqZNCBpfVL3IxMcmCN4MCjUbMRloSZLKE8DYTA6Xioe/MeqBmDJ0NQbGYfO+MIGxBpNQ7GqHieZhHsn4mss+cTmcpnnhM+wePZAdiKNUq5CwcoCuOcTXrx+ANQ+l7HsuJx3LPyuT8K7HJVkrh6xKOK9kQh0Ueyz8Mi4kXi0nNgo3c82IC8GLyiVczN6xmMFazjQgUTIj61QxhNQvnIy+nnVhOgztaT0u2jPU/bkNn7PJjNnqB3bCcphOQgOP1vOvXc+L1vJYdrUrGoj+s584dAd0hnvbr+X8j0A+HeFgRjAAAAABJRU5ErkJggg==";
++
++      this.querySelectorAll(".twitterfeed__user__url").forEach((el) => {
++        el.href = blueskyFeed.userURL;
++      });
++
++      blueskyFeed.posts.map((tweet) => {
++        this.querySelector(".twitterfeed__tweets").appendChild(
++          renderItem(tweet, blueskyFeed),
++        );
++      });
++    }
++  },
++);
+diff --git a/assets/js/contact-menu.js b/assets/js/contact-menu.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..9a81a4fffcb4185e06f40637b9ee2fb16b550fe6
+--- /dev/null
++++ b/assets/js/contact-menu.js
+@@ -0,0 +1,27 @@
++const menus = [];
++
++for (const dropdown of document.querySelectorAll("[data-contact-menu]")) {
++  const button = dropdown.querySelector(".pf-v6-c-menu-toggle");
++  const menu = dropdown.querySelector(".pf-v6-c-menu");
++
++  menus.push({ button, menu });
++
++  button.addEventListener("click", (event) => {
++    event.stopPropagation();
++
++    if (button.ariaExpanded === "false") {
++      button.ariaExpanded = "true";
++    } else {
++      button.ariaExpanded = "false";
++    }
++
++    menu.hidden = !menu.hidden;
++  });
++}
++
++window.addEventListener("click", () => {
++  for (const { button, menu } of menus) {
++    button.ariaExpanded = "false";
++    menu.hidden = true;
++  }
++});
+diff --git a/assets/js/last-commit.js b/assets/js/last-commit.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..9e8f234e8104516a030be860fa5f4544e34ff18f
+--- /dev/null
++++ b/assets/js/last-commit.js
+@@ -0,0 +1,94 @@
++customElements.define(
++  "last-commit",
++  class extends HTMLElement {
++    async connectedCallback() {
++      const api = this.getAttribute("api");
++      const params = new URLSearchParams({
++        username: this.getAttribute("username"),
++        tangledUsername: this.getAttribute("tangled-username"),
++      });
++
++      const lastCommit = await (await fetch(`${api}/forges?${params}`)).json();
++
++      const forgeIcon = this.querySelector(".lastcommit__forge__icon");
++      forgeIcon.src = lastCommit.forgeIcon;
++      forgeIcon.alt = lastCommit.forgeDomain;
++
++      this.querySelector(".lastcommit__forge__name").innerText =
++        lastCommit.forgeName;
++
++      this.querySelectorAll(".lastcommit__user__url").forEach((el) => {
++        el.href = lastCommit.userURL;
++      });
++
++      const img = this.querySelector("#lastcommit__user__url__img");
++
++      img.alt =
++        lastCommit.username +
++        " with " +
++        lastCommit.userFollowerCount +
++        " followers";
++      img.src =
++        "https://img.shields.io/badge/%40" +
++        lastCommit.username +
++        "-" +
++        lastCommit.userFollowerCount +
++        "%20followers-brightgreen?logo=" +
++        lastCommit.forgeShield +
++        "&style=social";
++
++      this.querySelectorAll(".lastcommit__commit__url").forEach((c) => {
++        c.href = lastCommit.lastCommitURL;
++      });
++
++      const diff = Math.ceil(
++        (new Date() - new Date(lastCommit.lastCommitTime)) / 36e5,
++      );
++
++      this.querySelector(".lastcommit__commit__time").innerText =
++        diff >= 0
++          ? diff + " hour" + (diff == 1 ? "" : "s") + " ago"
++          : "just now";
++
++      const firstLine = lastCommit.lastCommitMessage.split("\n")[0];
++      this.querySelector(".lastcommit__commit__message").innerText =
++        firstLine.length > 80 ? `${firstLine.substring(0, 77)}…` : firstLine;
++
++      this.querySelector(".lastcommit__repo__url").href =
++        lastCommit.lastCommitURL;
++
++      this.querySelector(".lastcommit__repo__name").innerText =
++        lastCommit.lastCommitRepoName.length > 24
++          ? `${lastCommit.lastCommitRepoName.substring(0, 19)} …`
++          : lastCommit.lastCommitRepoName;
++
++      this.querySelectorAll(".lastcommit__skeleton").forEach((el) => {
++        el.classList.remove(
++          "pf-v6-u-display-inline-block",
++          "pf-v6-u-display-flex-on-md",
++        );
++        el.classList.add("pf-v6-u-display-none");
++      });
++      this.querySelectorAll(".lastcommit__content").forEach((el) => {
++        el.classList.remove("pf-v6-u-display-none");
++        el.classList.add("pf-v6-u-display-inline");
++      });
++      this.querySelector(
++        ".lastcommit__user__url.lastcommit__content",
++      ).classList.remove("pf-v6-u-display-inline");
++      this.querySelector(
++        ".lastcommit__user__url.lastcommit__content",
++      ).classList.add("pf-v6-u-display-flex");
++
++      const actionsItems = this.querySelectorAll(
++        ".pf-v6-c-code-block__actions-item",
++      );
++      actionsItems[0].classList.add("pf-v6-u-py-sm");
++      actionsItems[1].classList.add("pf-v6-u-pb-sm", "pf-v6-u-pt-sm-on-lg");
++
++      this.querySelector(".pf-v6-c-code-block__header").classList.remove(
++        "pf-v6-u-py-sm",
++      );
++    }
++  },
++);
+diff --git a/assets/js/main.js b/assets/js/main.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..49de12bb3c56fdfbf6f4a1ac1292f1f750a43dd1
+--- /dev/null
++++ b/assets/js/main.js
+@@ -0,0 +1,7 @@
++import "./contact-menu.js";
++import "./spotify-status.js";
++import "./stream-status.js";
++import "./last-commit.js";
++import "./bluesky-feed.js";
++import "./twitter-feed.js";
++import "./mastodon-feed.js";
+diff --git a/assets/js/mastodon-feed.js b/assets/js/mastodon-feed.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..75755b70d76dca6014085c141211384d9d6026b9
+--- /dev/null
++++ b/assets/js/mastodon-feed.js
+@@ -0,0 +1,109 @@
++const itemTemplate = document.createElement("template");
++itemTemplate.innerHTML = [
++  "<li>",
++  '<a class="pf-v6-c-card pf-m-plain pf-m-clickable pf-v6-u-color-100 pf-v6-display-flex pf-v6-u-flex-direction-column pf-m-align-items-flex-start pf-v6-c-card__body pf-v6-u-p-md pf-v6-x-m-no-decoration" target="_blank" data-slot="link">',
++  '<div class="pf-v6-u-mb-sm pf-v6-l-flex pf-m-align-items-center">',
++  '<img class="pf-v6-c-avatar pf-v6-x-c-avatar--social pf-v6-u-mr-sm" data-slot="avatar" />',
++  '<div class="pf-v6-u-display-flex pf-v6-u-flex-direction-column">',
++  '<span class="pf-v6-x-c-avatar--social__suffix--end" data-slot="display-name"></span>',
++  '<span class="pf-v6-u-color-200 pf-v6-x-c-avatar--social__suffix--center" data-slot="username"></span>',
++  '<span class="pf-v6-u-color-200 pf-v6-x-c-avatar--social__suffix--end" data-slot="timestamp"></span>',
++  "</div>",
++  "</div>",
++  '<div class="pf-v6-u-w-100">',
++  '<div class="pf-v6-u-py-sm pf-v6-x-u-overflow-x-auto" data-slot="body"></div>',
++  '<div class="pf-v6-l-gallery pf-m-gutter pf-v6-u-my-sm" data-slot="media"></div>',
++  '<div class="pf-v6-l-flex pf-m-justify-content-space-around pf-m-align-items-center pf-v6-u-color-200 pf-v6-u-mt-sm">',
++  '<span class="pf-v6-l-flex pf-m-align-items-center pf-m-space-items-sm"><i class="fas fa-comments"></i><span data-slot="replies"></span></span>',
++  '<span class="pf-v6-l-flex pf-m-align-items-center pf-m-space-items-sm"><i class="fas fa-retweet"></i><span data-slot="reblogs"></span></span>',
++  '<span class="pf-v6-l-flex pf-m-align-items-center pf-m-space-items-sm"><i class="fas fa-heart"></i><span data-slot="favorites"></span></span>',
++  "</div>",
++  "</div>",
++  "</a>",
++  "</li>",
++].join("");
++
++const renderItem = (tweet, feed) => {
++  const clone = itemTemplate.content.cloneNode(true);
++  const $ = (slot) => clone.querySelector(`[data-slot="${slot}"]`);
++
++  $("link").href = tweet.url;
++
++  $("avatar").src = feed.userProfilePictureURL;
++  $("avatar").alt = `Profile picture of ${feed.userDisplayName}`;
++
++  $("display-name").innerText = feed.userDisplayName;
++  $("username").innerText = " @" + feed.username;
++  $("timestamp").innerText = new Date(tweet.timestamp).toLocaleString();
++
++  $("body").innerHTML = tweet.body;
++
++  const gallery = $("media");
++  if (tweet.media.length > 0) {
++    tweet.media.slice(0, 2).forEach((media) => {
++      const el = document.createElement("div");
++      el.classList.add("pf-v6-l-gallery__item");
++
++      let attachment;
++      if (media.isVideo) {
++        attachment = document.createElement("video");
++        attachment.controls = true;
++      } else {
++        attachment = document.createElement("img");
++        attachment.alt = media.altText;
++      }
++
++      attachment.src = media.url;
++      attachment.classList.add("pf-v6-u-w-100");
++
++      el.appendChild(attachment);
++
++      gallery.appendChild(el);
++    });
++  } else {
++    gallery.remove();
++  }
++
++  $("replies").textContent = tweet.repliesCount;
++  $("reblogs").textContent = tweet.reblogsCount;
++  $("favorites").textContent = tweet.favoritesCount;
++
++  return clone;
++};
++
++customElements.define(
++  "mastodon-feed",
++  class extends HTMLElement {
++    async connectedCallback() {
++      if (this.hasAttribute("construction")) return;
++
++      const api = this.getAttribute("api");
++      const username = this.getAttribute("username");
++
++      const mastodonFeed = await (
++        await fetch(`${api}/mastodon?username=${encodeURIComponent(username)}`)
++      ).json();
++
++      this.querySelector(".twitterfeed__user__url > img").src =
++        "https://img.shields.io/mastodon/follow/" +
++        mastodonFeed.userID +
++        "?label=@" +
++        mastodonFeed.username +
++        "&style=social";
++
++      this.querySelectorAll(".twitterfeed__user__url").forEach((el) => {
++        el.href = mastodonFeed.userURL;
++      });
++
++      this.querySelectorAll(".twitterfeed__skeleton").forEach((el) => {
++        el.remove();
++      });
++
++      mastodonFeed.toots.map((tweet) => {
++        this.querySelector(".twitterfeed__tweets").appendChild(
++          renderItem(tweet, mastodonFeed),
++        );
++      });
++    }
++  },
++);
+diff --git a/assets/js/spotify-status.js b/assets/js/spotify-status.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..3db39c234898e6064289cc38fcbbc2f33564272c
+--- /dev/null
++++ b/assets/js/spotify-status.js
+@@ -0,0 +1,23 @@
++customElements.define(
++  "spotify-status",
++  class extends HTMLElement {
++    async connectedCallback() {
++      const api = this.getAttribute("api");
++      const username = this.getAttribute("username");
++      const link = this.querySelector(".spotifystatus");
++
++      const spotifyStatus = await (await fetch(`${api}/spotify`)).json();
++
++      if (spotifyStatus.song == "") {
++        this.querySelector(".spotifystatus__preamble").innerText =
++          "I'm not currently listening to anything ...";
++        this.querySelector(".spotifystatus__name").innerText = "Spotify";
++        link.href = "https://open.spotify.com/user/" + username;
++      } else {
++        this.querySelector(".spotifystatus__name").innerText =
++          spotifyStatus.song + " - " + spotifyStatus.artist;
++        link.href = spotifyStatus.link;
++      }
++    }
++  },
++);
+diff --git a/assets/js/stream-status.js b/assets/js/stream-status.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..e03103ef4a9bfa1a7f75d4f2cb5d701044aa825b
+--- /dev/null
++++ b/assets/js/stream-status.js
+@@ -0,0 +1,52 @@
++customElements.define(
++  "stream-status",
++  class extends HTMLElement {
++    async connectedCallback() {
++      const api = this.getAttribute("api");
++      const platform = this.getAttribute("platform");
++      const username = this.getAttribute("username");
++
++      const streamStatus = await (
++        await fetch(
++          `${api}/${platform}?username=${encodeURIComponent(username)}`,
++        )
++      ).json();
++
++      const truncate = (str, n) =>
++        str.length > n ? str.substr(0, n - 1) + "&hellip;" : str;
++
++      this.querySelector(".streamstatus__channel__url").href =
++        streamStatus.channelURL;
++
++      this.querySelector(".streamstatus__channel__badge").src =
++        "https://img.shields.io/badge/%40" +
++        streamStatus.channelName +
++        "-" +
++        streamStatus.channelSubscriberCount +
++        "%20" +
++        (platform == "youtube" ? "subscribers" : "followers") +
++        "-brightgreen?logo=" +
++        platform +
++        "&style=social";
++
++      this.querySelector(".streamstatus__stream_url").href =
++        streamStatus.streamURL;
++
++      const indicator = this.querySelector(".streamstatus__stream__islive");
++
++      indicator.innerText = streamStatus.streamIsLive
++        ? "Live (" + streamStatus.streamViewerCount + " viewers)"
++        : "Offline";
++
++      indicator.classList.add(
++        streamStatus.streamIsLive ? "pf-m-unread" : "pf-m-read",
++      );
++      indicator.classList.add(
++        streamStatus.streamIsLive ? "pf-m-unread" : "pf-v6-x-u-offline",
++      );
++
++      this.querySelector(".streamstatus__stream__name").innerText =
++        truncate(streamStatus.streamName, 14) || "Stream";
++    }
++  },
++);
+diff --git a/assets/js/twitter-feed.js b/assets/js/twitter-feed.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..bfa1835b005a700db1707a165544543e71a1976b
+--- /dev/null
++++ b/assets/js/twitter-feed.js
+@@ -0,0 +1,62 @@
++const itemTemplate = document.createElement("template");
++itemTemplate.innerHTML = [
++  "<li>",
++  '<a class="pf-v6-c-card pf-m-plain pf-m-clickable pf-v6-u-color-100 pf-v6-display-flex pf-v6-u-flex-direction-column pf-m-align-items-flex-start pf-v6-c-card__body pf-v6-u-p-md pf-v6-x-m-no-decoration" target="_blank" data-slot="link">',
++  '<div class="pf-v6-u-mb-sm pf-v6-l-flex pf-m-align-items-center">',
++  '<img class="pf-v6-c-avatar pf-v6-x-c-avatar--social pf-v6-u-mr-sm" data-slot="avatar" />',
++  '<div class="pf-v6-u-display-flex pf-v6-u-flex-direction-column">',
++  '<span class="pf-v6-x-c-avatar--social__suffix--end" data-slot="display-name"></span>',
++  '<span class="pf-v6-u-color-200 pf-v6-x-c-avatar--social__suffix--end" data-slot="timestamp"></span>',
++  '<span class="pf-v6-u-color-200" data-slot="username"></span>',
++  "</div>",
++  "</div>",
++  '<div class="pf-v6-u-w-100">',
++  '<div class="pf-v6-u-py-sm pf-v6-x-u-overflow-x-auto twitterfeed__tweets__content" data-slot="body"></div>',
++  "</div>",
++  "</a>",
++  "</li>",
++].join("");
++
++const renderItem = (tweet, feed) => {
++  const clone = itemTemplate.content.cloneNode(true);
++  const $ = (slot) => clone.querySelector(`[data-slot="${slot}"]`);
++
++  $("link").href = tweet.url;
++
++  $("avatar").src = feed.userProfilePictureURL;
++  $("avatar").alt = `Profile picture of ${feed.userDisplayName}`;
++
++  $("display-name").innerText = feed.userDisplayName;
++  $("timestamp").innerText = new Date(tweet.timestamp).toLocaleString();
++  $("username").innerText = " @" + feed.username;
++
++  $("body").innerHTML = tweet.body;
++
++  return clone;
++};
++
++customElements.define(
++  "twitter-feed",
++  class extends HTMLElement {
++    async connectedCallback() {
++      if (this.hasAttribute("construction")) return;
++
++      const api = this.getAttribute("api");
++      const username = this.getAttribute("username");
++
++      const twitterFeed = await (
++        await fetch(`${api}/twitter?username=${encodeURIComponent(username)}`)
++      ).json();
++
++      this.querySelectorAll(".twitterfeed__user__url").forEach((el) => {
++        el.href = twitterFeed.userURL;
++      });
++
++      twitterFeed.tweets.map((tweet) => {
++        this.querySelector(".twitterfeed__tweets").appendChild(
++          renderItem(tweet, twitterFeed),
++        );
++      });
++    }
++  },
++);
+diff --git a/assets/scss/main.scss b/assets/scss/main.scss
+index 92dacbbe167ee93cb0e1a7b7f6bea444a086c3fd..9b482ff659135c083becb3e5a9ab7a7e28cbc93c 100644
+--- a/assets/scss/main.scss
++++ b/assets/scss/main.scss
+@@ -153,6 +153,10 @@ .pf-v6-x-u-text-center {
+   text-align: center;
+ }
+ 
++spotify-status {
++  display: contents;
++}
++
+ .highlight {
+   @extend .pf-v6-u-my-md, .pf-v6-c-card;
+ 
+diff --git a/layouts/_partials/blueskyfeed.html b/layouts/_partials/blueskyfeed.html
+index 8c70f0e392eedae0a602909b8338879a7326650f..aee737f5b0e1ec6496e07537eba7fbc7751813a5 100644
+--- a/layouts/_partials/blueskyfeed.html
++++ b/layouts/_partials/blueskyfeed.html
+@@ -1,6 +1,9 @@
+-<div
++<bluesky-feed
++  id="{{ .ID }}"
++  api="{{ partial "api-base" . }}"
++  username="{{ .Username }}"
++  {{ if .Construction }}construction{{ end }}
+   class="pf-v6-c-card pf-v6-c-card--full-width pf-v6-c-card--transparent"
+-  id="{{ .ID }}"
+ >
+   <div
+     class="pf-v6-c-card__title pf-v6-l-flex pf-m-justify-content-space-between pf-m-align-items-center pf-v6-u-py-xl"
+@@ -54,155 +57,6 @@         >All skeets</a
+       >
+     {{ end }}
+   </div>
+-</div>
+-
+-<noscript>Please enable JavaScript to view the Bluesky feed.</noscript
+-><script type="module">
+-  const api = "{{ partial "api-base" . }}";
+-  const username = "{{ .Username }}";
+-
+-  const blueskyFeed = await(
+-    await fetch(`${api}/bluesky?username=${username}`)
+-  ).json();
+-
+-  // Badge
+-  document.querySelector("#{{ .ID }} .twitterfeed__user__url > img").src = "https://img.shields.io/badge/@"+(blueskyFeed.username.length > 13 ? blueskyFeed.username.substring(0, 13)+" …" : blueskyFeed.username)+"-"+blueskyFeed.userFollowerCount+"-%230085ff?style=social&logo=data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAACyElEQVRYR61XvWpUQRT+zsU0Kgg+hJW1jeBLSLDTQnAVEY1BQkQUEYXgT28ZuyC+hBAQaysfwiraJMx4Zu6du+eenTMzd9kpstmdOX/f+Seks+0v4yLuoMMteFwF/Hm+ongd/vrxW08Rvrcffk3/+PkvpjvCCQ7xlf4k1sBtfwVb+Mxcr/PDc/zZC06Ccgq0C1++9OTZmDP+4RinWOAL/SYEyy/hG1/cgPddlq9l/VLNJUL6rTRkAJQ/HP/8ndG4Sbjrd/iHA+awNQpPjHPMEvRSeM4lCbWcRZGWTuHcHuGe/8GaXIuwSyItYC3IFdGEJ7vD4ydh4U9Y+IVJYOWEW9DWFEt0WXr6S7jvgj/a7S1BW1Nm9Z5hf+BCZNpplQu0SWAZMMdYYWJGunQID1mBTZ013ER4NChQIpYqWtFvObEYAwGjx6yAhYHlGl2Y5mIo6AlPGl1Qg7d2b7iZsCMU0BZbdUG7pFj9hGTNL3QI7CoEZBWsBacUvE56hiTBs5ILFNcmIepRxTWEPUOBSFiAw+oJuqikd6HNpf+FUoR9z1kQnTE9o4AZFlnNq9DOCc+D9EEBaZVUIDwZClu2Z0jBOiV1Z1UyCC8qpTjh0uL/ljeKH+FlYx2oZcTs+15bwiuBwJx5YOLvRtNXYiSMIK+NQpTjqZNCBpfVL3IxMcmCN4MCjUbMRloSZLKE8DYTA6Xioe/MeqBmDJ0NQbGYfO+MIGxBpNQ7GqHieZhHsn4mss+cTmcpnnhM+wePZAdiKNUq5CwcoCuOcTXrx+ANQ+l7HsuJx3LPyuT8K7HJVkrh6xKOK9kQh0Ueyz8Mi4kXi0nNgo3c82IC8GLyiVczN6xmMFazjQgUTIj61QxhNQvnIy+nnVhOgztaT0u2jPU/bkNn7PJjNnqB3bCcphOQgOP1vOvXc+L1vJYdrUrGoj+s584dAd0hnvbr+X8j0A+HeFgRjAAAAABJRU5ErkJggg=="
+-
+-  // User
+-  document.querySelectorAll("#{{ .ID }} .twitterfeed__user__url").forEach(el => {
+-    el.href = blueskyFeed.userURL;
+-  })
+-
+-  // Tweets
+-  blueskyFeed.posts.map((tweet) => {
+-    const root = document.createElement("li")
+-
+-    const card = document.createElement("a");
+-    card.classList.add("pf-v6-c-card", "pf-m-plain", "pf-m-clickable")
+-    card.target = "_blank";
+-    card.href = tweet.url;
+-    card.classList.add("pf-v6-u-color-100", "pf-v6-display-flex", "pf-v6-u-flex-direction-column", "pf-m-align-items-flex-start", "pf-v6-c-card__body", "pf-v6-u-p-md", "pf-v6-x-m-no-decoration")
+-
+-    const header = document.createElement("div")
+-    header.classList.add("pf-v6-u-mb-sm", "pf-v6-l-flex", "pf-m-align-items-center")
+-
+-    const userPic = document.createElement("img");
+-    userPic.src = blueskyFeed.userProfilePictureURL;
+-    userPic.alt = `Profile picture of ${blueskyFeed.userDisplayName}`;
+-    userPic.classList.add("pf-v6-c-avatar", "pf-v6-x-c-avatar--social", "pf-v6-u-mr-sm")
+-    header.appendChild(userPic);
+-
+-    const usernames = document.createElement("div")
+-    usernames.classList.add("pf-v6-u-display-flex", "pf-v6-u-flex-direction-column")
+-
+-    const userDisplayName = document.createElement("span");
+-    userDisplayName.innerText = blueskyFeed.userDisplayName;
+-    userDisplayName.classList.add("pf-v6-x-c-avatar--social__suffix--end")
+-    usernames.appendChild(userDisplayName);
+-
+-    const userName = document.createElement("span");
+-    userName.innerText = " @"+blueskyFeed.username;
+-    userName.classList.add("pf-v6-u-color-200", "pf-v6-x-c-avatar--social__suffix--center")
+-    usernames.appendChild(userName);
+-
+-    const tweetTimestamp = document.createElement("span");
+-    tweetTimestamp.innerText = new Date(tweet.timestamp).toLocaleString();
+-    tweetTimestamp.classList.add("pf-v6-u-color-200", "pf-v6-x-c-avatar--social__suffix--end")
+-    usernames.appendChild(tweetTimestamp);
+-
+-    header.appendChild(usernames);
+-
+-    card.appendChild(header)
+-
+-    const content = document.createElement("div")
+-    content.classList.add("pf-v6-u-w-100")
+-
+-    const tweetBody = document.createElement("div");
+-    tweetBody.innerHTML = tweet.body;
+-    tweetBody.classList.add("pf-v6-u-py-sm", "pf-v6-x-u-overflow-x-auto")
+-
+-    content.appendChild(tweetBody);
+-
+-    if (tweet.media.length > 0) {
+-      const images = document.createElement("div");
+-      images.classList.add("pf-v6-l-gallery", "pf-m-gutter", "pf-v6-u-my-sm")
+-
+-      tweet.media.slice(0, 2).forEach((media) => {
+-        const el = document.createElement("div");
+-        el.classList.add("pf-v6-l-gallery__item")
+-
+-        let attachment;
+-        if (media.isVideo) {
+-          attachment = document.createElement("video");
+-          attachment.controls = true;
+-        } else {
+-          attachment = document.createElement("img");
+-          attachment.alt = media.altText;
+-        }
+-
+-        attachment.src = media.url;
+-        attachment.classList.add("pf-v6-u-w-100")
+-
+-        el.appendChild(attachment);
+-
+-        images.appendChild(el);
+-      });
+-
+-      content.appendChild(images);
+-    }
+-
+-
+-    const statistics = document.createElement("div");
+-    statistics.classList.add("pf-v6-l-flex", "pf-m-justify-content-space-around", "pf-m-align-items-center", "pf-v6-u-color-200", "pf-v6-u-mt-sm")
+-
+-    const repliess = document.createElement("span");
+-    repliess.classList.add("pf-v6-l-flex", "pf-m-align-items-center", "pf-m-space-items-sm")
+-
+-    const repliesIcon = document.createElement("i");
+-    repliesIcon.classList.add("fas", "fa-comments")
+-
+-    const repliesCount = document.createElement("span");
+-    repliesCount.textContent = tweet.repliesCount;
+-
+-    repliess.append(repliesIcon)
+-    repliess.append(repliesCount)
+-
+-    statistics.appendChild(repliess);
+-
+-    const reblogs = document.createElement("span");
+-    reblogs.classList.add("pf-v6-l-flex", "pf-m-align-items-center", "pf-m-space-items-sm")
+-
+-    const reblogIcon = document.createElement("i");
+-    reblogIcon.classList.add("fas", "fa-retweet")
+-
+-    const reblogCount = document.createElement("span");
+-    reblogCount.textContent = tweet.reblogsCount;
+-
+-    reblogs.append(reblogIcon)
+-    reblogs.append(reblogCount)
+-
+-    statistics.appendChild(reblogs);
+-
+-    const favorites = document.createElement("span");
+-    favorites.classList.add("pf-v6-l-flex", "pf-m-align-items-center", "pf-m-space-items-sm")
+-
+-    const favoritesIcon = document.createElement("i");
+-    favoritesIcon.classList.add("fas", "fa-heart")
+-
+-    const favoritesCount = document.createElement("span");
+-    favoritesCount.textContent = tweet.favoritesCount;
+-
+-    favorites.append(favoritesIcon)
+-    favorites.append(favoritesCount)
+-
+-    statistics.appendChild(favorites);
+-
+-    content.appendChild(statistics);
+-
+-    card.appendChild(content);
+-
+-    root.append(card);
++</bluesky-feed>
+ 
+-    document.querySelector("#{{ .ID }} .twitterfeed__tweets").appendChild(root);
+-  });
+-</script>
++<noscript>Please enable JavaScript to view the Bluesky feed.</noscript>
+diff --git a/layouts/_partials/contactmenu.html b/layouts/_partials/contactmenu.html
+index 1da892a9dba1785811d9cb75c89ed250addfe75a..700de27aa710bfe75147e2ce2bd55d981ecf7c33 100644
+--- a/layouts/_partials/contactmenu.html
++++ b/layouts/_partials/contactmenu.html
+@@ -1,4 +1,4 @@
+-<div class="pf-v6-c-dropdown pf-m-expanded">
++<div class="pf-v6-c-dropdown pf-m-expanded" data-contact-menu>
+   <button
+     class="pf-v6-c-menu-toggle pf-v6-x-u-text-shadow-sm"
+     id="{{ .ID }}-expanded-button"
+@@ -49,25 +49,4 @@     </div>
+   </div>
+ </div>
+ 
+-<noscript>Please enable JavaScript to view the contact menu.</noscript
+-><script type="module">
+-const expandedButton = document.getElementById("{{ .ID }}-expanded-button");
+-const dropdownMenu = document.getElementById("{{ .ID }}-dropdown-menu");
+-
+-window.addEventListener("click", () => {
+-  expandedButton.ariaExpanded = "false";
+-  dropdownMenu.hidden = true;
+-});
+-
+-expandedButton.addEventListener("click", (e) => {
+-  e.stopPropagation();
+-
+-  if (expandedButton.ariaExpanded === "false") {
+-    expandedButton.ariaExpanded = "true";
+-  } else {
+-    expandedButton.ariaExpanded = "false";
+-  }
+-
+-  dropdownMenu.hidden = !dropdownMenu.hidden;
+-});
+-</script>
++<noscript>Please enable JavaScript to view the contact menu.</noscript>
+diff --git a/layouts/_partials/lastcommit.html b/layouts/_partials/lastcommit.html
+index 764f2c7891a5d0c8f28546173e089abaae8b3213..cd88b5d176bae6d9da030758d8df80f293366df8 100644
+--- a/layouts/_partials/lastcommit.html
++++ b/layouts/_partials/lastcommit.html
+@@ -1,6 +1,9 @@
+-<div
++<last-commit
++  id="{{ .ID }}"
++  api="{{ partial "api-base" . }}"
++  username="{{ .Username }}"
++  tangled-username="{{ .TangledUsername }}"
+   class="pf-v6-c-card pf-v6-c-card--overlay pf-v6-c-card--lastcommit pf-v6-u-py-xs pf-v6-u-px-lg pf-v6-u-px-xs-on-md"
+-  id="{{ .ID }}"
+ >
+   <div class="pf-v6-c-card__body pf-v6-u-p-0 pf-v6-u-display-flex">
+     <a
+@@ -70,81 +73,6 @@         </div>
+       </div>
+     </div>
+   </div>
+-</div>
+-
+-<noscript>Please enable JavaScript to view the latest commit.</noscript
+-><script type="module">
+-const api = "{{ partial "api-base" . }}";
+-const container = document.querySelector("#{{ .ID }}");
+-
+-const lastCommit = await (
+-  await fetch(`${api}/forges?username={{ .Username }}&tangledUsername={{ .TangledUsername }}`)
+-).json();
+-
+-// Forge icon and name
+-const forgeIcon = container.querySelector(".lastcommit__forge__icon");
+-forgeIcon.src = lastCommit.forgeIcon;
+-forgeIcon.alt = lastCommit.forgeDomain;
+-
+-container.querySelector(".lastcommit__forge__name").innerText = lastCommit.forgeName;
+-
+-// User
+-container.querySelectorAll(".lastcommit__user__url").forEach(el => {
+-  el.href = lastCommit.userURL;
+-});
+-
+-const img = container.querySelector("#lastcommit__user__url__img");
+-
+-img.alt =
+-  lastCommit.username + " with " + lastCommit.userFollowerCount + " followers";
+-img.src =
+-  "https://img.shields.io/badge/%40" +
+-  lastCommit.username +
+-  "-" +
+-  lastCommit.userFollowerCount +
+-  "%20followers-brightgreen?logo=" + lastCommit.forgeShield + "&style=social";
+-
+-// Commit
+-container
+-  .querySelectorAll(".lastcommit__commit__url")
+-  .forEach((c) => {
+-    c.href = lastCommit.lastCommitURL;
+-  });
+-
+-const diff = Math.ceil(
+-  (new Date() - new Date(lastCommit.lastCommitTime)) / 36e5
+-);
+-
+-container.querySelector(".lastcommit__commit__time").innerText =
+-  diff >= 0 ? diff + " hour" + (diff == 1 ? "" : "s") + " ago" : "just now";
+-
+-const firstLine = lastCommit.lastCommitMessage.split('\n')[0];
+-container.querySelector(".lastcommit__commit__message").innerText =
+-  firstLine.length > 80 ? `${firstLine.substring(0, 77)}…` : firstLine;
++</last-commit>
+ 
+-// Repo
+-container.querySelector(".lastcommit__repo__url").href =
+-  lastCommit.lastCommitURL;
+-
+-container.querySelector(".lastcommit__repo__name").innerText =
+-  lastCommit.lastCommitRepoName.length > 24 ? `${lastCommit.lastCommitRepoName.substring(0, 19)} …` : lastCommit.lastCommitRepoName;
+-
+-// Styling patches
+-container.querySelectorAll(".lastcommit__skeleton").forEach(el => {
+-  el.classList.remove("pf-v6-u-display-inline-block", "pf-v6-u-display-flex-on-md");
+-  el.classList.add("pf-v6-u-display-none");
+-});
+-container.querySelectorAll(".lastcommit__content").forEach(el => {
+-  el.classList.remove("pf-v6-u-display-none");
+-  el.classList.add("pf-v6-u-display-inline");
+-});
+-container.querySelector(".lastcommit__user__url.lastcommit__content").classList.remove("pf-v6-u-display-inline");
+-container.querySelector(".lastcommit__user__url.lastcommit__content").classList.add("pf-v6-u-display-flex");
+-
+-const actionsItems = container.querySelectorAll(".pf-v6-c-code-block__actions-item");
+-actionsItems[0].classList.add("pf-v6-u-py-sm");
+-actionsItems[1].classList.add("pf-v6-u-pb-sm", "pf-v6-u-pt-sm-on-lg");
+-
+-container.querySelector(".pf-v6-c-code-block__header").classList.remove("pf-v6-u-py-sm");
+-
+-</script>
++<noscript>Please enable JavaScript to view the latest commit.</noscript>
+diff --git a/layouts/_partials/mastodonfeed.html b/layouts/_partials/mastodonfeed.html
+index da3d190217628afce79082a9b8ccd66dae1cf333..759a622638dd55f0a3bc33d12597875f657a73da 100644
+--- a/layouts/_partials/mastodonfeed.html
++++ b/layouts/_partials/mastodonfeed.html
+@@ -1,6 +1,9 @@
+-<div
++<mastodon-feed
++  id="{{ .ID }}"
++  api="{{ partial "api-base" . }}"
++  username="{{ .Username }}"
++  {{ if .Construction }}construction{{ end }}
+   class="pf-v6-c-card pf-v6-c-card--full-width pf-v6-c-card--transparent"
+-  id="{{ .ID }}"
+ >
+   <div
+     class="pf-v6-c-card__title pf-v6-l-flex pf-m-justify-content-space-between pf-m-align-items-center pf-v6-u-py-xl"
+@@ -105,160 +108,6 @@         >All toots</a
+       >
+     {{ end }}
+   </div>
+-</div>
+-
+-<noscript>Please enable JavaScript to view the Mastodon feed.</noscript
+-><script type="module">
+-  const api = "{{ partial "api-base" . }}";
+-  const username = "{{ .Username }}";
+-
+-  const mastodonFeed = await(
+-    await fetch(`${api}/mastodon?username=${username}`)
+-  ).json();
+-
+-  // Badge
+-  document.querySelector("#{{ .ID }} .twitterfeed__user__url > img").src = "https://img.shields.io/mastodon/follow/"+mastodonFeed.userID+"?label=@"+mastodonFeed.username+"&style=social"
+-
+-  // User
+-  document.querySelectorAll("#{{ .ID }} .twitterfeed__user__url").forEach(el => {
+-    el.href = mastodonFeed.userURL;
+-  })
+-
+-  // Hide skeletons
+-  document.querySelectorAll("#{{ .ID }} .twitterfeed__skeleton").forEach(el => {
+-    el.remove();
+-  });
+-
+-  // Tweets
+-  mastodonFeed.toots.map((tweet) => {
+-    const root = document.createElement("li")
+-
+-    const card = document.createElement("a");
+-    card.classList.add("pf-v6-c-card", "pf-m-plain", "pf-m-clickable")
+-    card.target = "_blank";
+-    card.href = tweet.url;
+-    card.classList.add("pf-v6-u-color-100", "pf-v6-display-flex", "pf-v6-u-flex-direction-column", "pf-m-align-items-flex-start", "pf-v6-c-card__body", "pf-v6-u-p-md", "pf-v6-x-m-no-decoration")
+-
+-    const header = document.createElement("div")
+-    header.classList.add("pf-v6-u-mb-sm", "pf-v6-l-flex", "pf-m-align-items-center")
+-
+-    const userPic = document.createElement("img");
+-    userPic.src = mastodonFeed.userProfilePictureURL;
+-    userPic.alt = `Profile picture of ${mastodonFeed.userDisplayName}`;
+-    userPic.classList.add("pf-v6-c-avatar", "pf-v6-x-c-avatar--social", "pf-v6-u-mr-sm")
+-    header.appendChild(userPic);
+-
+-    const usernames = document.createElement("div")
+-    usernames.classList.add("pf-v6-u-display-flex", "pf-v6-u-flex-direction-column")
+-
+-    const userDisplayName = document.createElement("span");
+-    userDisplayName.innerText = mastodonFeed.userDisplayName;
+-    userDisplayName.classList.add("pf-v6-x-c-avatar--social__suffix--end")
+-    usernames.appendChild(userDisplayName);
+-
+-    const userName = document.createElement("span");
+-    userName.innerText = " @"+mastodonFeed.username;
+-    userName.classList.add("pf-v6-u-color-200", "pf-v6-x-c-avatar--social__suffix--center")
+-    usernames.appendChild(userName);
+-
+-    const tweetTimestamp = document.createElement("span");
+-    tweetTimestamp.innerText = new Date(tweet.timestamp).toLocaleString();
+-    tweetTimestamp.classList.add("pf-v6-u-color-200", "pf-v6-x-c-avatar--social__suffix--end")
+-    usernames.appendChild(tweetTimestamp);
+-
+-    header.appendChild(usernames);
++</mastodon-feed>
+ 
+-    card.appendChild(header)
+-
+-    const content = document.createElement("div")
+-    content.classList.add("pf-v6-u-w-100")
+-
+-    const tweetBody = document.createElement("div");
+-    tweetBody.innerHTML = tweet.body;
+-    tweetBody.classList.add("pf-v6-u-py-sm", "pf-v6-x-u-overflow-x-auto")
+-
+-    content.appendChild(tweetBody);
+-
+-    if (tweet.media.length > 0) {
+-      const images = document.createElement("div");
+-      images.classList.add("pf-v6-l-gallery", "pf-m-gutter", "pf-v6-u-my-sm")
+-
+-      tweet.media.slice(0, 2).forEach((media) => {
+-        const el = document.createElement("div");
+-        el.classList.add("pf-v6-l-gallery__item")
+-
+-        let attachment;
+-        if (media.isVideo) {
+-          attachment = document.createElement("video");
+-          attachment.controls = true;
+-        } else {
+-          attachment = document.createElement("img");
+-          attachment.alt = media.altText;
+-        }
+-
+-        attachment.src = media.url;
+-        attachment.classList.add("pf-v6-u-w-100")
+-
+-        el.appendChild(attachment);
+-
+-        images.appendChild(el);
+-      });
+-
+-      content.appendChild(images);
+-    }
+-
+-
+-    const statistics = document.createElement("div");
+-    statistics.classList.add("pf-v6-l-flex", "pf-m-justify-content-space-around", "pf-m-align-items-center", "pf-v6-u-color-200", "pf-v6-u-mt-sm")
+-
+-    const repliess = document.createElement("span");
+-    repliess.classList.add("pf-v6-l-flex", "pf-m-align-items-center", "pf-m-space-items-sm")
+-
+-    const repliesIcon = document.createElement("i");
+-    repliesIcon.classList.add("fas", "fa-comments")
+-
+-    const repliesCount = document.createElement("span");
+-    repliesCount.textContent = tweet.repliesCount;
+-
+-    repliess.append(repliesIcon)
+-    repliess.append(repliesCount)
+-
+-    statistics.appendChild(repliess);
+-
+-    const reblogs = document.createElement("span");
+-    reblogs.classList.add("pf-v6-l-flex", "pf-m-align-items-center", "pf-m-space-items-sm")
+-
+-    const reblogIcon = document.createElement("i");
+-    reblogIcon.classList.add("fas", "fa-retweet")
+-
+-    const reblogCount = document.createElement("span");
+-    reblogCount.textContent = tweet.reblogsCount;
+-
+-    reblogs.append(reblogIcon)
+-    reblogs.append(reblogCount)
+-
+-    statistics.appendChild(reblogs);
+-
+-    const favorites = document.createElement("span");
+-    favorites.classList.add("pf-v6-l-flex", "pf-m-align-items-center", "pf-m-space-items-sm")
+-
+-    const favoritesIcon = document.createElement("i");
+-    favoritesIcon.classList.add("fas", "fa-heart")
+-
+-    const favoritesCount = document.createElement("span");
+-    favoritesCount.textContent = tweet.favoritesCount;
+-
+-    favorites.append(favoritesIcon)
+-    favorites.append(favoritesCount)
+-
+-    statistics.appendChild(favorites);
+-
+-    content.appendChild(statistics);
+-
+-    card.appendChild(content);
+-
+-    root.append(card);
+-
+-    document.querySelector("#{{ .ID }} .twitterfeed__tweets").appendChild(root);
+-  });
+-</script>
++<noscript>Please enable JavaScript to view the Mastodon feed.</noscript>
+diff --git a/layouts/_partials/spotifystatus.html b/layouts/_partials/spotifystatus.html
+index 1bd6a83ca2771605dc47acb60be2ec7253d7ae36..d2043a5bf93fe7910c1fb54e85fc7483803211a3 100644
+--- a/layouts/_partials/spotifystatus.html
++++ b/layouts/_partials/spotifystatus.html
+@@ -1,45 +1,27 @@
+-<a
+-  id="{{ .ID }}"
+-  target="_blank"
+-  class="pf-v6-u-display-flex pf-v6-u-align-items-center pf-v6-u-justify-content-center pf-v6-c-page__header-brand-link--no-decoration pf-v6-x-u-hoverable-parent spotifystatus pf-v6-u-p-sm pf-v6-u-ml-lg pf-v6-u-ml-0-on-xl"
+->
+-  <img
+-    src="/img/spotify.svg"
+-    alt="Spotify logo"
+-    class="pf-v6-c-avatar pf-v6-u-mr-sm pf-v6-c-avatar--navbar pf-v6-x-spotify"
+-  />
+-
+-  <div>
+-    <div
+-      class="pf-v6-u-font-size-xs pf-v6-x-u-text--freestanding spotifystatus__preamble"
+-    >
+-      I'm currently listening to ...
+-    </div>
+-
+-    <div
+-      class="pf-v6-u-font-size-sm pf-v6-u-font-weight-bold pf-v6-x-u-navbar__title pf-v6-x-u-text--freestanding spotifystatus__name"
+-    ></div>
+-  </div>
+-</a>
++<spotify-status api="{{ partial "api-base" . }}" username="{{ .Username }}">
++  <a
++    id="{{ .ID }}"
++    target="_blank"
++    class="pf-v6-u-display-flex pf-v6-u-align-items-center pf-v6-u-justify-content-center pf-v6-c-page__header-brand-link--no-decoration pf-v6-x-u-hoverable-parent spotifystatus pf-v6-u-p-sm pf-v6-u-ml-lg pf-v6-u-ml-0-on-xl"
++  >
++    <img
++      src="/img/spotify.svg"
++      alt="Spotify logo"
++      class="pf-v6-c-avatar pf-v6-u-mr-sm pf-v6-c-avatar--navbar pf-v6-x-spotify"
++    />
+ 
+-<noscript>Please enable JavaScript to view the Spotify status.</noscript
+-><script type="module">
+-  const api = "{{ partial "api-base" . }}"
+-  const username = "{{ .Username }}";
++    <div>
++      <div
++        class="pf-v6-u-font-size-xs pf-v6-x-u-text--freestanding spotifystatus__preamble"
++      >
++        I'm currently listening to ...
++      </div>
+ 
+-  const spotifyStatus = await (
+-    await fetch(`${api}/spotify`)
+-  ).json();
++      <div
++        class="pf-v6-u-font-size-sm pf-v6-u-font-weight-bold pf-v6-x-u-navbar__title pf-v6-x-u-text--freestanding spotifystatus__name"
++      ></div>
++    </div>
++  </a>
++</spotify-status>
+ 
+-  if (spotifyStatus.song == "") {
+-   document.querySelector("#{{ .ID }} .spotifystatus__preamble").innerText = "I'm not currently listening to anything ...";
+-   document.querySelector("#{{ .ID }} .spotifystatus__name").innerText = "Spotify";
+-    document.querySelector("#{{ .ID }}").href =
+-    "https://open.spotify.com/user/" + username;
+-  } else {
+-   document.querySelector("#{{ .ID }} .spotifystatus__name").innerText =
+-     spotifyStatus.song + " - " + spotifyStatus.artist;
+-   document.querySelector("#{{ .ID }}").href =
+-    spotifyStatus.link;
+-  }
+-</script>
++<noscript>Please enable JavaScript to view the Spotify status.</noscript>
+diff --git a/layouts/_partials/streamstatus.html b/layouts/_partials/streamstatus.html
+index 13111c60530de60f3de2ee595b862af097abaeb2..dc4805ccb142646da4f022808e5c203f03b31754 100644
+--- a/layouts/_partials/streamstatus.html
++++ b/layouts/_partials/streamstatus.html
+@@ -1,6 +1,9 @@
+-<div
+-  class="pf-v6-u-font-size-sm pf-v6-l-flex pf-m-column pf-m-space-items-xs pf-m-align-items-center pf-m-justify-content-center pf-v6-u-py-xs"
++<stream-status
+   id="{{ .ID }}"
++  api="{{ partial "api-base" . }}"
++  platform="{{ .Platform }}"
++  username="{{ .Username }}"
++  class="pf-v6-u-font-size-sm pf-v6-l-flex pf-m-column pf-m-space-items-xs pf-m-align-items-center pf-v6-u-justify-content-center pf-v6-u-py-xs"
+ >
+   <div class="pf-v6-l-flex pf-m-space-items-sm pf-m-align-items-center">
+     <a target="_blank" class="pf-v6-l-flex streamstatus__channel__url">
+@@ -22,43 +25,10 @@     ><i class="fas fa-play pf-v6-u-ml-xs pf-v6-u-mr-xs"></i
+     ><strong class="streamstatus__stream__name"></strong
+   ></a>
+   <span class="pf-v6-c-badge streamstatus__stream__islive"></span>
+-</div>
++</stream-status>
+ 
+ <noscript
+   >Please enable JavaScript to view the
+   {{ if eq .Platform "youtube" }}YouTube{{ else }}Twitch{{ end }}
+   status.</noscript
+-><script type="module">
+-  const api = "{{ partial "api-base" . }}"
+-  const platform = "{{ .Platform }}"
+-  const username = "{{ .Username }}";
+-
+-  const streamStatus = await (
+-    await fetch(`${api}/${platform}?username=${username}`)
+-  ).json();
+-
+-  const truncate = (str, n) =>
+-    str.length > n ? str.substr(0, n - 1) + "&hellip;" : str;
+-
+-  // Channel
+-  document.querySelector("#{{ .ID }} .streamstatus__channel__url").href =
+-    streamStatus.channelURL;
+-
+-  document.querySelector("#{{ .ID }} .streamstatus__channel__badge").src =
+-    "https://img.shields.io/badge/%40"+streamStatus.channelName+"-"+streamStatus.channelSubscriberCount+"%20"+(platform == "youtube" ? "subscribers" : "followers")+"-brightgreen?logo="+platform+"&style=social";
+-
+-  // Stream
+-  document.querySelector("#{{ .ID }} .streamstatus__stream_url").href =
+-    streamStatus.streamURL;
+-
+-  const indicator = document.querySelector("#{{ .ID }} .streamstatus__stream__islive");
+-
+-  indicator.innerText =
+-    streamStatus.streamIsLive ? "Live (" + streamStatus.streamViewerCount + " viewers)" : "Offline";
+-
+-  indicator.classList.add(streamStatus.streamIsLive ? "pf-m-unread" : "pf-m-read")
+-  indicator.classList.add(streamStatus.streamIsLive ? "pf-m-unread" : "pf-v6-x-u-offline")
+-
+-  document.querySelector("#{{ .ID }} .streamstatus__stream__name").innerText =
+-    truncate(streamStatus.streamName, 14) || "Stream";
+-</script>
++>
+diff --git a/layouts/_partials/twitterfeed.html b/layouts/_partials/twitterfeed.html
+index 2cf9179e8c4589e3f1ab5a9847087cbac3f61753..050a79f9044722a9735287e6bf8025d2bd30755d 100644
+--- a/layouts/_partials/twitterfeed.html
++++ b/layouts/_partials/twitterfeed.html
+@@ -1,6 +1,9 @@
+-<div
++<twitter-feed
++  id="{{ .ID }}"
++  api="{{ partial "api-base" . }}"
++  username="{{ .Username }}"
++  {{ if .Construction }}construction{{ end }}
+   class="pf-v6-c-card pf-v6-c-card--full-width pf-v6-c-card--transparent"
+-  id="{{ .ID }}"
+ >
+   <div
+     class="pf-v6-c-card__title pf-v6-l-flex pf-m-justify-content-space-between pf-m-align-items-center pf-v6-u-py-xl"
+@@ -84,76 +87,6 @@         >All tweets</a
+       >
+     {{ end }}
+   </div>
+-</div>
+-
+-<noscript>Please enable JavaScript to view the Twitter feed.</noscript
+-><script type="module">
+-  const api = "{{ partial "api-base" . }}";
+-  const username = "{{ .Username }}";
+-
+-  const twitterFeed = await(
+-    await fetch(`${api}/twitter?username=${username}`)
+-  ).json();
+-
+-  // User
+-  document.querySelectorAll("#{{ .ID }} .twitterfeed__user__url").forEach(el => {
+-    el.href = twitterFeed.userURL;
+-  })
+-
+-  // Tweets
+-  twitterFeed.tweets.map((tweet) => {
+-    const root = document.createElement("li")
+-
+-    const card = document.createElement("a");
+-    card.classList.add("pf-v6-c-card", "pf-m-plain", "pf-m-clickable")
+-    card.target = "_blank";
+-    card.href = tweet.url;
+-    card.classList.add("pf-v6-u-color-100", "pf-v6-display-flex", "pf-v6-u-flex-direction-column", "pf-m-align-items-flex-start", "pf-v6-c-card__body", "pf-v6-u-p-md", "pf-v6-x-m-no-decoration")
+-
+-    const header = document.createElement("div")
+-    header.classList.add("pf-v6-u-mb-sm", "pf-v6-l-flex", "pf-m-align-items-center")
+-
+-    const userPic = document.createElement("img");
+-    userPic.src = twitterFeed.userProfilePictureURL;
+-    userPic.alt = `Profile picture of ${twitterFeed.userDisplayName}`;
+-    userPic.classList.add("pf-v6-c-avatar", "pf-v6-x-c-avatar--social", "pf-v6-u-mr-sm")
+-    header.appendChild(userPic);
+-
+-    const usernames = document.createElement("div")
+-    usernames.classList.add("pf-v6-u-display-flex", "pf-v6-u-flex-direction-column")
+-
+-    const userDisplayName = document.createElement("span");
+-    userDisplayName.innerText = twitterFeed.userDisplayName;
+-    userDisplayName.classList.add("pf-v6-x-c-avatar--social__suffix--end")
+-    usernames.appendChild(userDisplayName);
++</twitter-feed>
+ 
+-    const tweetTimestamp = document.createElement("span");
+-    tweetTimestamp.innerText = new Date(tweet.timestamp).toLocaleString();
+-    tweetTimestamp.classList.add("pf-v6-u-color-200", "pf-v6-x-c-avatar--social__suffix--end")
+-    usernames.appendChild(tweetTimestamp);
+-
+-    const userName = document.createElement("span");
+-    userName.innerText = " @"+twitterFeed.username;
+-    userName.classList.add("pf-v6-u-color-200")
+-    usernames.appendChild(userName);
+-
+-    header.appendChild(usernames);
+-
+-    card.appendChild(header)
+-
+-    const content = document.createElement("div")
+-    content.classList.add("pf-v6-u-w-100")
+-
+-    const tweetBody = document.createElement("div");
+-    tweetBody.innerHTML = tweet.body;
+-    tweetBody.classList.add("pf-v6-u-py-sm", "pf-v6-x-u-overflow-x-auto", "twitterfeed__tweets__content")
+-
+-    content.appendChild(tweetBody);
+-
+-    card.appendChild(content);
+-
+-    root.append(card);
+-
+-    document.querySelector("#{{ .ID }} .twitterfeed__tweets").appendChild(root);
+-  });
+-</script>
++<noscript>Please enable JavaScript to view the Twitter feed.</noscript>
+diff --git a/layouts/baseof.html b/layouts/baseof.html
+index ed32e0012c4b89cd063a519c833201939cc88395..4c1b042df2d551c4ee549079b06e13007e8d4041 100644
+--- a/layouts/baseof.html
++++ b/layouts/baseof.html
+@@ -289,5 +289,25 @@           {{ .Content }}
+         </main>
+       {{ end }}
+     </div>
++
++    {{ with resources.Get "js/main.js" }}
++      {{ $opts := dict
++        "minify" (not hugo.IsDevelopment)
++        "sourceMap" (cond hugo.IsDevelopment "linked" "none")
++      }}
++      {{ with . | js.Build $opts }}
++        {{ if hugo.IsDevelopment }}
++          <script src="{{ .RelPermalink }}"></script>
++        {{ else }}
++          {{ with . | fingerprint }}
++            <script
++              src="{{ .RelPermalink }}"
++              integrity="{{ .Data.Integrity }}"
++              crossorigin="anonymous"
++            ></script>
++          {{ end }}
++        {{ end }}
++      {{ end }}
++    {{ end }}
+   </body>
+ </html>
+
