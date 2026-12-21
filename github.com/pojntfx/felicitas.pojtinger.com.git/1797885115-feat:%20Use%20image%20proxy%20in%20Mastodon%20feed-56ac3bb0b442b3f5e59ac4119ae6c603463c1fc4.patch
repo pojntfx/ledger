@@ -1,0 +1,83 @@
+From 56ac3bb0b442b3f5e59ac4119ae6c603463c1fc4 Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Mon, 21 Dec 2026 21:31:55 +0100
+Subject: [PATCH] feat: Use image proxy in Mastodon feed
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/assets/js/mastodon-feed.js b/assets/js/mastodon-feed.js
+index 75755b70d76dca6014085c141211384d9d6026b9..c4b95e414fd11e79f362ea327bebc421615928a3 100644
+--- a/assets/js/mastodon-feed.js
++++ b/assets/js/mastodon-feed.js
+@@ -1,3 +1,5 @@
++import { proxyImageUrl } from "./image-proxy.js";
++
+ const itemTemplate = document.createElement("template");
+ itemTemplate.innerHTML = [
+   "<li>",
+@@ -23,20 +25,24 @@   "</a>",
+   "</li>",
+ ].join("");
+ 
+-const renderItem = (tweet, feed) => {
++const renderItem = (tweet, feed, api) => {
+   const clone = itemTemplate.content.cloneNode(true);
+   const $ = (slot) => clone.querySelector(`[data-slot="${slot}"]`);
+ 
+   $("link").href = tweet.url;
+ 
+-  $("avatar").src = feed.userProfilePictureURL;
++  $("avatar").src = proxyImageUrl(feed.userProfilePictureURL, api, "sm");
+   $("avatar").alt = `Profile picture of ${feed.userDisplayName}`;
+ 
+   $("display-name").innerText = feed.userDisplayName;
+   $("username").innerText = " @" + feed.username;
+   $("timestamp").innerText = new Date(tweet.timestamp).toLocaleString();
+ 
+-  $("body").innerHTML = tweet.body;
++  const body = $("body");
++  body.innerHTML = tweet.body;
++  body.querySelectorAll("img").forEach((img) => {
++    img.src = proxyImageUrl(img.src, api, "sm");
++  });
+ 
+   const gallery = $("media");
+   if (tweet.media.length > 0) {
+@@ -53,7 +59,7 @@         attachment = document.createElement("img");
+         attachment.alt = media.altText;
+       }
+ 
+-      attachment.src = media.url;
++      attachment.src = proxyImageUrl(media.url, api, "md");
+       attachment.classList.add("pf-v6-u-w-100");
+ 
+       el.appendChild(attachment);
+@@ -84,12 +90,17 @@       const mastodonFeed = await (
+         await fetch(`${api}/mastodon?username=${encodeURIComponent(username)}`)
+       ).json();
+ 
+-      this.querySelector(".twitterfeed__user__url > img").src =
++      const followerBadge =
+         "https://img.shields.io/mastodon/follow/" +
+         mastodonFeed.userID +
+         "?label=@" +
+         mastodonFeed.username +
+         "&style=social";
++      this.querySelector(".twitterfeed__user__url > img").src = proxyImageUrl(
++        followerBadge,
++        api,
++        "sm",
++      );
+ 
+       this.querySelectorAll(".twitterfeed__user__url").forEach((el) => {
+         el.href = mastodonFeed.userURL;
+@@ -101,7 +112,7 @@       });
+ 
+       mastodonFeed.toots.map((tweet) => {
+         this.querySelector(".twitterfeed__tweets").appendChild(
+-          renderItem(tweet, mastodonFeed),
++          renderItem(tweet, mastodonFeed, api),
+         );
+       });
+     }
+
