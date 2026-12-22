@@ -1,0 +1,437 @@
+From 57ffaab522468fece44b61ad09a1054583465569 Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Tue, 22 Dec 2026 23:05:35 +0100
+Subject: [PATCH] feat: Add language switcher and unify dropdowns
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/assets/js/contact-menu.js b/assets/js/contact-menu.js
+index 9a81a4fffcb4185e06f40637b9ee2fb16b550fe6..1303c7a38c266813ac5a12619253d669e070c13a 100644
+--- a/assets/js/contact-menu.js
++++ b/assets/js/contact-menu.js
+@@ -1,27 +1,14 @@
+-const menus = [];
++import { bindMenu } from "./menu.js";
+ 
+-for (const dropdown of document.querySelectorAll("[data-contact-menu]")) {
+-  const button = dropdown.querySelector(".pf-v6-c-menu-toggle");
+-  const menu = dropdown.querySelector(".pf-v6-c-menu");
+-
+-  menus.push({ button, menu });
+-
+-  button.addEventListener("click", (event) => {
+-    event.stopPropagation();
++customElements.define(
++  "contact-menu",
++  class extends HTMLElement {
++    connectedCallback() {
++      this.controller = bindMenu(this);
++    }
+ 
+-    if (button.ariaExpanded === "false") {
+-      button.ariaExpanded = "true";
+-    } else {
+-      button.ariaExpanded = "false";
++    disconnectedCallback() {
++      this.controller?.abort();
+     }
+-
+-    menu.hidden = !menu.hidden;
+-  });
+-}
+-
+-window.addEventListener("click", () => {
+-  for (const { button, menu } of menus) {
+-    button.ariaExpanded = "false";
+-    menu.hidden = true;
+-  }
+-});
++  },
++);
+diff --git a/assets/js/language-menu.js b/assets/js/language-menu.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..575ee27a99c2e134a17b3fb5824c909da02be029
+--- /dev/null
++++ b/assets/js/language-menu.js
+@@ -0,0 +1,27 @@
++import { bindMenu } from "./menu.js";
++
++customElements.define(
++  "language-menu",
++  class extends HTMLElement {
++    connectedCallback() {
++      const controller = bindMenu(this);
++
++      this.addEventListener(
++        "click",
++        (event) => {
++          const link = event.target.closest("a[data-language]");
++          if (link) {
++            localStorage.setItem("language", link.dataset.language);
++          }
++        },
++        { signal: controller.signal },
++      );
++
++      this.controller = controller;
++    }
++
++    disconnectedCallback() {
++      this.controller?.abort();
++    }
++  },
++);
+diff --git a/assets/js/main.js b/assets/js/main.js
+index 49de12bb3c56fdfbf6f4a1ac1292f1f750a43dd1..4b1aab76973540e9dba8d79462e7653b444ce1d5 100644
+--- a/assets/js/main.js
++++ b/assets/js/main.js
+@@ -5,3 +5,4 @@ import "./last-commit.js";
+ import "./bluesky-feed.js";
+ import "./twitter-feed.js";
+ import "./mastodon-feed.js";
++import "./language-menu.js";
+diff --git a/assets/js/menu.js b/assets/js/menu.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..73a87f3dc123f33c2fbc27bcf5b02f4bde315c76
+--- /dev/null
++++ b/assets/js/menu.js
+@@ -0,0 +1,24 @@
++export const bindMenu = (element) => {
++  const button = element.querySelector(".pf-v6-c-menu-toggle");
++  const menu = element.querySelector(".pf-v6-c-menu");
++  const firstItem = menu.querySelector(".pf-v6-c-menu__item");
++  const controller = new AbortController();
++  const { signal } = controller;
++
++  menu.addEventListener(
++    "toggle",
++    (event) => {
++      button.setAttribute(
++        "aria-expanded",
++        String(event.newState === "open"),
++      );
++
++      if (event.newState === "open") {
++        firstItem?.focus();
++      }
++    },
++    { signal },
++  );
++
++  return controller;
++};
+diff --git a/assets/scss/main.scss b/assets/scss/main.scss
+index 6ca2af54abe9e5bdc1e899438f5d32e63b236f1b..e65cb5d1427c0a3c0566f5c63e321263e691cba6 100644
+--- a/assets/scss/main.scss
++++ b/assets/scss/main.scss
+@@ -556,9 +556,58 @@   position: absolute !important;
+   z-index: 20;
+ }
+ 
+-.pf-m-expanded > .pf-v6-c-menu-toggle::before,
+-.pf-m-expanded
+-  > .pf-v6-c-menu-toggle.pf-m-action
++.pf-v6-x-c-popover-menu {
++  position: fixed !important;
++  inset: auto;
++  margin: 0;
++  position-area: block-end span-inline-end;
++  position-try-fallbacks: flip-block, flip-inline;
++
++  &:not(:popover-open) {
++    display: none !important;
++  }
++}
++
++.pf-v6-x-c-language {
++  position: relative;
++  margin-inline-end: var(--pf-t--global--spacer--md);
++
++  &__toggle {
++    color: var(--pf-t--color--black);
++
++    @media (prefers-color-scheme: dark) {
++      color: var(--pf-t--color--white);
++    }
++  }
++
++  &__item {
++    display: flex;
++    flex-direction: row;
++    align-items: center;
++    gap: var(--pf-t--global--spacer--sm);
++  }
++
++  &__fallback {
++    display: flex;
++    gap: var(--pf-t--global--spacer--sm);
++    margin: 0;
++    padding: 0;
++    list-style: none;
++  }
++
++  @media screen and (
++    max-width: pf-v6-max-width-bp($pf-v6-global--breakpoint--md)
++  ) {
++    margin-inline-end: var(--pf-t--global--spacer--sm);
++
++    &__label {
++      display: none;
++    }
++  }
++}
++
++.pf-v6-c-menu-toggle:is(.pf-m-expanded, [aria-expanded="true"])::before,
++.pf-v6-c-menu-toggle.pf-m-action:is(.pf-m-expanded, [aria-expanded="true"])
+   .pf-v6-c-menu-toggle-button::before {
+   border-color: var(--pf-t--color--black);
+ 
+diff --git a/layouts/_partials/contactmenu.html b/layouts/_partials/contactmenu.html
+index 700de27aa710bfe75147e2ce2bd55d981ecf7c33..f1409eb52b40a0e86ac132d7ba6ea870264603df 100644
+--- a/layouts/_partials/contactmenu.html
++++ b/layouts/_partials/contactmenu.html
+@@ -1,8 +1,11 @@
+-<div class="pf-v6-c-dropdown pf-m-expanded" data-contact-menu>
++<contact-menu>
+   <button
+     class="pf-v6-c-menu-toggle pf-v6-x-u-text-shadow-sm"
+     id="{{ .ID }}-expanded-button"
+     aria-expanded="false"
++    aria-haspopup="menu"
++    aria-controls="{{ .ID }}-dropdown-menu"
++    popovertarget="{{ .ID }}-dropdown-menu"
+     type="button"
+   >
+     <span class="pf-v6-c-menu-toggle__text">
+@@ -16,10 +19,10 @@     </span>
+   </button>
+ 
+   <div
+-    class="pf-v6-c-menu"
++    class="pf-v6-c-menu pf-v6-x-c-popover-menu"
+     id="{{ .ID }}-dropdown-menu"
++    popover="auto"
+     aria-labelledby="{{ .ID }}-expanded-button"
+-    hidden
+   >
+     <div class="pf-v6-c-menu__content">
+       <ul role="menu" class="pf-v6-c-menu__list">
+@@ -47,6 +50,4 @@         {{ end }}
+       </ul>
+     </div>
+   </div>
+-</div>
+-
+-<noscript>Please enable JavaScript to view the contact menu.</noscript>
++</contact-menu>
+diff --git a/layouts/_partials/footer.html b/layouts/_partials/footer.html
+index 97cbdbc87ad8cf8bc5719fbb53c90663f7c7e684..e1d5c367f06b3e6b1f26193e94dd2da50e8fb7df 100644
+--- a/layouts/_partials/footer.html
++++ b/layouts/_partials/footer.html
+@@ -11,7 +11,10 @@         href="{{ hugo.Data.site.source }}#license"
+         target="_blank"
+         rel="noopener"
+         class="pf-v6-x-m-no-highlight--dark pf-v6-x-u-text-shadow-sm pf-v6-x-u-text--freestanding pf-v6-x-m-no-decoration"
+-        >© {{ now.Year }} {{ hugo.Data.site.author }} and contributors
++        >©
++        {{ now.Year }}
++        {{ hugo.Data.site.author }}
++        {{ i18n "footerContributors" }}
+         ({{ hugo.Data.site.license }})</a
+       >
+     </div>
+@@ -26,7 +29,7 @@           <span class="pf-v6-c-icon__content">
+             <i class="fas fa-code" aria-hidden="true"></i>
+           </span>
+         </span>
+-        Code</a
++        {{ i18n "footerCode" }}</a
+       >
+ 
+       <a
+@@ -37,7 +40,7 @@           <span class="pf-v6-c-icon__content">
+             <i class="fas fa-shield-alt" aria-hidden="true"></i>
+           </span>
+         </span>
+-        Privacy</a
++        {{ i18n "footerPrivacy" }}</a
+       >
+ 
+       <a
+@@ -48,7 +51,7 @@           <span class="pf-v6-c-icon__content">
+             <i class="fas fa-gavel" aria-hidden="true"></i>
+           </span>
+         </span>
+-        Terms of Service</a
++        {{ i18n "footerTerms" }}</a
+       >
+ 
+       <a
+@@ -59,7 +62,7 @@           <span class="pf-v6-c-icon__content">
+             <i class="fas fa-address-card" aria-hidden="true"></i>
+           </span>
+         </span>
+-        Imprint</a
++        {{ i18n "footerImprint" }}</a
+       >
+     </div>
+   </div>
+diff --git a/layouts/_partials/languageswitcher.html b/layouts/_partials/languageswitcher.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..892ca2bcd2f2948c3288bc1f378f4867e69d696b
+--- /dev/null
++++ b/layouts/_partials/languageswitcher.html
+@@ -0,0 +1,67 @@
++{{ $page := . }}
++{{ $currentLanguageName := .Language.Label | default .Lang }}
++<language-menu class="pf-v6-x-c-language">
++  <button
++    class="pf-v6-c-menu-toggle pf-m-plain pf-v6-x-u-text-shadow-sm pf-v6-x-c-language__toggle"
++    id="language-menu-button"
++    type="button"
++    aria-label="{{ i18n "language" }}: {{ $currentLanguageName }}"
++    aria-haspopup="menu"
++    aria-expanded="false"
++    aria-controls="language-menu"
++    popovertarget="language-menu"
++    title="{{ i18n "language" }}"
++  >
++    <span class="pf-v6-c-menu-toggle__text">
++      <i class="fas fa-globe pf-v6-u-mr-xs" aria-hidden="true"></i>
++      <span class="pf-v6-x-c-language__label"
++        >{{ $currentLanguageName }}</span
++      >
++    </span>
++    <span class="pf-v6-c-menu-toggle__controls">
++      <span class="pf-v6-c-menu-toggle__toggle-icon"></span>
++      <i class="fas fa-caret-down" aria-hidden="true"></i>
++    </span>
++  </button>
++  <div
++    class="pf-v6-c-menu pf-v6-x-c-popover-menu"
++    id="language-menu"
++    popover="auto"
++    aria-labelledby="language-menu-button"
++  >
++    <div class="pf-v6-c-menu__content">
++      <ul role="menu" class="pf-v6-c-menu__list">
++        {{ range .AllTranslations }}
++          {{ $languageName := .Language.Label | default .Lang }}
++          <li class="pf-v6-c-menu__list-item" role="none">
++            <a
++              class="pf-v6-c-menu__item pf-v6-x-c-language__item{{ if eq .Lang $page.Lang }}
++                pf-m-selected
++              {{ end }}"
++              role="menuitem"
++              href="{{ .RelPermalink }}"
++              lang="{{ .Language.Locale }}"
++              hreflang="{{ .Language.Locale }}"
++              data-language="{{ .Language.Name }}"
++              {{ if eq .Lang $page.Lang }}aria-current="page"{{ end }}
++            >
++              <span>{{ $languageName }}</span>
++              {{ if eq .Lang $page.Lang }}
++                <i class="fas fa-check pf-v6-u-ml-auto" aria-hidden="true"></i>
++              {{ end }}
++            </a>
++          </li>
++        {{ end }}
++      </ul>
++    </div>
++  </div>
++</language-menu>
++<noscript>
++  <ul class="pf-v6-x-c-language__fallback">
++    {{ range .AllTranslations }}
++      <li>
++        <a href="{{ .RelPermalink }}">{{ .Language.Label | default .Lang }}</a>
++      </li>
++    {{ end }}
++  </ul>
++</noscript>
+diff --git a/layouts/articles/single.html b/layouts/articles/single.html
+index a66089b470decc6982e464206692a3a89c60690a..327e14697aaa83d5dd10660ce64ca9126f8c7fcf 100644
+--- a/layouts/articles/single.html
++++ b/layouts/articles/single.html
+@@ -158,7 +158,11 @@                   {{ end }}
+                 </div>
+ 
+                 <a
+-                  href="/articles"
++                  href="{{ with site.GetPage "/articles" }}
++                    {{ .RelPermalink }}
++                  {{ else }}
++                    {{ "articles" | relLangURL }}
++                  {{ end }}"
+                   class="pf-v6-c-button pf-m-link pf-v6-u-mt-lg"
+                 >
+                   <span class="pf-v6-c-button__icon pf-m-start">
+diff --git a/layouts/baseof.html b/layouts/baseof.html
+index 4b937961704b1943ae517d5ae3a57afce1733a67..dd2200eab2a87ed6958a828bacc8eab49f9590e6 100644
+--- a/layouts/baseof.html
++++ b/layouts/baseof.html
+@@ -74,7 +74,7 @@     <link
+       rel="alternate"
+       type="application/rss+xml"
+       title="Articles on {{ .Site.Title }}"
+-      href="{{ "articles/index.xml" | relURL }}"
++      href="{{ "articles/index.xml" | relLangURL }}"
+     />
+ 
+     <meta name="author" content="{{ hugo.Data.site.author }}" />
+@@ -229,7 +229,7 @@     <div class="pf-v6-c-page pf-v6-c-page--background">
+       <a
+         class="pf-v6-c-skip-to-content pf-v6-c-button pf-m-primary"
+         href="#main"
+-        >Skip to content</a
++        >{{ i18n "skipToContent" }}</a
+       >
+ 
+       {{ partial "banner" . }}
+@@ -241,7 +241,7 @@         >
+           <div class="pf-v6-c-page__header__content--max-width">
+             <a
+               class="pf-v6-u-display-flex pf-v6-u-align-items-center pf-v6-u-justify-content-center pf-v6-c-page__header-brand-link--no-decoration pf-v6-u-pl-2xl pf-v6-u-pl-sm-on-xl pf-v6-x-u-hoverable-parent pf-v6-x-u-hoverable-parent--rotate"
+-              href="{{ .Site.BaseURL }}"
++              href="{{ .Site.Home.RelPermalink }}"
+             >
+               <img
+                 src="{{ partial "api-base" . }}/image?url={{ hugo.Data.person.img | urlquery }}&amp;size=sm"
+@@ -263,6 +263,7 @@
+             <div
+               class="pf-v6-u-display-flex pf-v6-u-align-items-center pf-v6-u-pr-2xl pf-v6-u-pr-0-on-xl"
+             >
++              {{ partial "languageswitcher.html" . }}
+               {{ range hugo.Data.links.navbar }}
+                 <a
+                   href="{{ .link }}"
+diff --git a/layouts/home.html b/layouts/home.html
+index 17708998104694014363d3ef59ccbadddf2ff63c..31a353d97ea53f5ec55d56876f6a212739b82eeb 100644
+--- a/layouts/home.html
++++ b/layouts/home.html
+@@ -13,6 +13,7 @@         class="pf-v6-u-display-flex pf-v6-u-align-items-center pf-v6-u-pl-sm pf-v6-u-mr-lg pf-v6-u-mr-0-on-xl {{ if not hugo.Data.integrations.spotify.enabled }}
+           pf-v6-u-ml-auto
+         {{ end }}"
+       >
++        {{ partial "languageswitcher.html" . }}
+         {{ range hugo.Data.links.navbar }}
+           <a
+             href="{{ .link }}"
+diff --git a/layouts/single.html b/layouts/single.html
+index 037d5ec4c30fd7a207dff7f70aa62d4b202f96c6..f1e6b069da9c52756ff093a8236c340b803356f6 100644
+--- a/layouts/single.html
++++ b/layouts/single.html
+@@ -17,6 +17,12 @@       <div class="pf-v6-c-page__main pf-v6-c-content">
+         <div class="pf-v6-c-card pf-v6-c-card--full-width-lg">
+           <div class="pf-v6-c-card__body">
+             {{ .Content }}
++            {{ with .Params.Updated }}
++              <p class="pf-v6-u-font-size-xs pf-v6-u-color-200">
++                {{ i18n "lastUpdated" }}
++                {{ . | time.Format ":date_long" }}
++              </p>
++            {{ end }}
+           </div>
+         </div>
+       </div>
+
