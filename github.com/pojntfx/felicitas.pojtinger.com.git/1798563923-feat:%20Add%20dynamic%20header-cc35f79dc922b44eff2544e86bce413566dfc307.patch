@@ -1,0 +1,220 @@
+From cc35f79dc922b44eff2544e86bce413566dfc307 Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Tue, 29 Dec 2026 18:05:23 +0100
+Subject: [PATCH] feat: Add dynamic header
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/assets/js/header.js b/assets/js/header.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..7f075a295ff8665d674c18c75d22f4e51e9ae3cd
+--- /dev/null
++++ b/assets/js/header.js
+@@ -0,0 +1,59 @@
++const initHeader = () => {
++  const header = document.querySelector("[data-header]");
++  const main = document.querySelector("#main");
++
++  if (!header || !main) {
++    return;
++  }
++  const trigger = document.createElement("div");
++  trigger.className = "pf-v6-x-header-trigger";
++  trigger.setAttribute("aria-hidden", "true");
++  main.prepend(trigger);
++
++  const nodeBreakpoint = header.dataset.headerBreakpoint;
++  const breakpointName =
++    nodeBreakpoint && nodeBreakpoint !== "never" ? nodeBreakpoint : "lg";
++  const breakpoint = getComputedStyle(document.documentElement)
++    .getPropertyValue(`--pf-t--global--breakpoint--${breakpointName}`)
++    .trim();
++  const desktop = matchMedia(`(width >= ${breakpoint})`);
++  const overscroll = 8;
++  let touching = false;
++  let covered = false;
++
++  const sync = () => {
++    const active = desktop.matches ? touching : covered;
++    header.classList.toggle("pf-v6-x-u-blur", active);
++    header.classList.toggle("pf-v6-u-box-shadow-sm", active);
++  };
++
++  const watch = (onChange, rootMargin) => {
++    new IntersectionObserver(
++      (entries) => {
++        for (const entry of entries) {
++          onChange(!entry.isIntersecting);
++        }
++
++        sync();
++      },
++      {
++        rootMargin,
++      },
++    ).observe(trigger);
++  };
++
++  watch(
++    (value) => {
++      touching = value;
++    },
++    `-${header.offsetHeight - overscroll}px 0px 0px 0px`,
++  );
++
++  watch((value) => {
++    covered = value;
++  }, `${overscroll}px 0px 0px 0px`);
++
++  desktop.addEventListener("change", sync);
++};
++
++initHeader();
+diff --git a/assets/js/main.js b/assets/js/main.js
+index c860691428eb580b60ed7cde9302378f208b30db..1d4359234f164d528acae313e8e1b39c4c59740f 100644
+--- a/assets/js/main.js
++++ b/assets/js/main.js
+@@ -1,3 +1,4 @@
++import "./header.js";
+ import "./contact-menu.js";
+ import "./spotify-status.js";
+ import "./stream-status.js";
+diff --git a/assets/scss/main.scss b/assets/scss/main.scss
+index a1be864da036797864f7b2563276ffa8ecce591f..d600a7cd406f80e8c621d5aab0eb49c9c79c8267 100644
+--- a/assets/scss/main.scss
++++ b/assets/scss/main.scss
+@@ -47,6 +47,7 @@ }
+ 
+ :root {
+   --pf-x-base-color: #0066cc;
++  --pf-x-header-height: 69px; // Keep in sync with the rendered header height
+   @media (prefers-color-scheme: dark) {
+     --pf-x-base-color: #92c5f9;
+   }
+@@ -307,7 +308,7 @@   }
+ }
+ 
+ .pf-v6-c-page__main--with-overlay {
+-  padding-top: 100px;
++  padding-top: var(--pf-x-header-height);
+   background: color-mix(
+     in srgb,
+     var(--pf-x-base-color) 5%,
+@@ -395,6 +396,7 @@ .pf-v6-c-page__header__content--max-width {
+   display: flex;
+   justify-content: space-between;
+   align-items: center;
++  min-height: 52px; // Keep the header content height stable while the dynamic header loads
+ }
+ 
+ .pf-v6-x-c-page__main-section--full-width-lg {
+@@ -429,14 +431,50 @@   position: sticky;
+   top: 0;
+   left: 0;
+   right: 0;
+-  height: 100px;
+-  margin-bottom: -100px;
++  height: var(--pf-x-header-height);
++  margin-bottom: calc(var(--pf-x-header-height) * -1);
+ 
+   &.pf-v6-c-page__header--overlay--index {
+     position: relative;
+     margin: 0 auto;
+-    margin-bottom: -100px;
++    margin-bottom: calc(var(--pf-x-header-height) * -1);
++  }
++}
++
++.pf-v6-c-page__header--overlay[data-header] {
++  border-bottom-color: transparent;
++}
++
++@media screen and (max-width: pf-v6-max-width-bp($pf-v6-global--breakpoint--lg)) {
++  .pf-v6-c-page__header--overlay[data-header][data-header-breakpoint="lg"] {
++    background-color: var(
++      --pf-t--global--background--color--secondary--default
++    );
++  }
++}
++
++.pf-v6-c-page__header--overlay[data-header].pf-v6-x-u-blur {
++  border-bottom-color: var(--pf-t--global--border--color--subtle);
++  background: color-mix(
++    in srgb,
++    var(--pf-x-base-color) 5%,
++    color-mix(in srgb, var(--pf-t--color--white) 50%, transparent)
++  ) !important;
++
++  @media (prefers-color-scheme: dark) {
++    background: color-mix(
++      in srgb,
++      var(--pf-x-base-color) 5%,
++      color-mix(in srgb, var(--pf-t--color--gray--80) 50%, transparent)
++    ) !important;
+   }
++}
++
++.pf-v6-x-header-trigger {
++  block-size: 1px;
++  margin-block-end: -1px;
++  pointer-events: none;
++  visibility: hidden;
+ }
+ 
+ .pf-v6-x-u-nowrap {
+diff --git a/layouts/baseof.html b/layouts/baseof.html
+index 397796dcbae4236f3f31c05113bfbb719c547f15..d284b3dc3ae89d0ca6f903e597399b4be2a6dbca 100644
+--- a/layouts/baseof.html
++++ b/layouts/baseof.html
+@@ -264,12 +264,18 @@
+       {{ partial "banner" . }}
+ 
+       {{ block "header" . }}
++        {{ $headerBreakpoint := "never" }}
++        {{ if eq .Kind "page" }}
++          {{ $headerBreakpoint = "lg" }}
++        {{ end }}
+         <header
+-          class="pf-v6-c-page__header pf-v6-c-page__header--max-width pf-v6-x-u-blur pf-v6-c-page__header--overlay pf-v6-u-box-shadow-sm pf-v6-x-u-white-space-nowrap pf-v6-x-u-overflow-x-auto"
++          data-header
++          data-header-breakpoint="{{ $headerBreakpoint }}"
++          class="pf-v6-c-page__header pf-v6-c-page__header--max-width pf-v6-c-page__header--overlay pf-v6-u-px-lg pf-v6-u-px-0-on-xl pf-v6-x-u-white-space-nowrap pf-v6-x-u-overflow-x-auto"
+         >
+           <div class="pf-v6-c-page__header__content--max-width">
+             <a
+-              class="pf-v6-u-display-flex pf-v6-u-align-items-center pf-v6-u-justify-content-center pf-v6-c-page__header-brand-link--no-decoration pf-v6-u-pl-2xl pf-v6-u-pl-sm-on-xl pf-v6-x-u-hoverable-parent pf-v6-x-u-hoverable-parent--rotate"
++              class="pf-v6-u-display-flex pf-v6-u-align-items-center pf-v6-u-justify-content-center pf-v6-c-page__header-brand-link--no-decoration pf-v6-x-u-hoverable-parent pf-v6-x-u-hoverable-parent--rotate"
+               href="{{ .Site.Home.RelPermalink }}"
+             >
+               <img
+@@ -290,7 +296,7 @@               </div>
+             </a>
+ 
+             <div
+-              class="pf-v6-u-display-flex pf-v6-u-align-items-center pf-v6-u-pr-2xl pf-v6-u-pr-0-on-xl"
++              class="pf-v6-u-display-flex pf-v6-u-align-items-center"
+             >
+               {{ partial "languageswitcher.html" . }}
+               {{ range hugo.Data.links.navbar }}
+diff --git a/layouts/home.html b/layouts/home.html
+index 5753c8d9bd28a4fdc2247187d47fd73fd00948fb..e8d070fb3a91e24d7dd58e1a001d7ce941e1c2b4 100644
+--- a/layouts/home.html
++++ b/layouts/home.html
+@@ -1,6 +1,6 @@
+ {{ define "header" }}
+   <header
+-    class="pf-v6-c-page__header pf-v6-c-page__header--index pf-v6-c-page__header--max-width pf-v6-c-page__header--overlay pf-v6-c-page__header--overlay--index pf-v6-x-u-white-space-nowrap pf-v6-x-u-overflow-x-auto"
++    class="pf-v6-c-page__header pf-v6-c-page__header--index pf-v6-c-page__header--max-width pf-v6-c-page__header--overlay pf-v6-c-page__header--overlay--index pf-v6-u-px-lg pf-v6-u-px-0-on-xl pf-v6-x-u-white-space-nowrap pf-v6-x-u-overflow-x-auto"
+   >
+     <div class="pf-v6-c-page__header__content--max-width">
+       {{ if hugo.Data.integrations.spotify.enabled }}
+@@ -9,7 +9,7 @@       {{ end }}
+ 
+ 
+       <div
+-        class="pf-v6-u-display-flex pf-v6-u-align-items-center pf-v6-u-pl-sm pf-v6-u-mr-lg pf-v6-u-mr-0-on-xl {{ if not hugo.Data.integrations.spotify.enabled }}
++        class="pf-v6-u-display-flex pf-v6-u-align-items-center {{ if not hugo.Data.integrations.spotify.enabled }}
+           pf-v6-u-ml-auto
+         {{ end }}"
+       >
+
