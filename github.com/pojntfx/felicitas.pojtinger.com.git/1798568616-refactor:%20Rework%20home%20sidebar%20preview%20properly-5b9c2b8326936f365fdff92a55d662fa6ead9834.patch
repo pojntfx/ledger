@@ -1,0 +1,562 @@
+From 5b9c2b8326936f365fdff92a55d662fa6ead9834 Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Tue, 29 Dec 2026 19:23:36 +0100
+Subject: [PATCH] refactor: Rework home sidebar preview properly
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/assets/js/main.js b/assets/js/main.js
+index 1d4359234f164d528acae313e8e1b39c4c59740f..de8110d193ea130d85a6239ae50e37e8d424badc 100644
+--- a/assets/js/main.js
++++ b/assets/js/main.js
+@@ -8,3 +8,4 @@ import "./twitter-feed.js";
+ import "./mastodon-feed.js";
+ import "./language-menu.js";
+ import "./fallback-notice.js";
++import "./sidebar-preview.js";
+diff --git a/assets/js/sidebar-preview.js b/assets/js/sidebar-preview.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..da2e2460af4ffce2f9145d1540877128b55cd156
+--- /dev/null
++++ b/assets/js/sidebar-preview.js
+@@ -0,0 +1,137 @@
++const getArticlePreview = (list) => {
++  const items = [...list.children];
++
++  if (items.length === 0) {
++    return { height: 0, fade: 0 };
++  }
++
++  if (items.length <= 4) {
++    const listRect = list.getBoundingClientRect();
++
++    return {
++      height:
++        Math.max(...items.map((item) => item.getBoundingClientRect().bottom)) -
++        listRect.top,
++      fade: 0,
++    };
++  }
++
++  const listRect = list.getBoundingClientRect();
++  const fifthRect = items[4].getBoundingClientRect();
++  const rowItems = items.filter(
++    (item) => Math.abs(item.getBoundingClientRect().top - fifthRect.top) < 1,
++  );
++  const rowHeight = Math.max(
++    ...rowItems.map((item) => item.getBoundingClientRect().height),
++  );
++  const fade = rowHeight / 5;
++
++  return { height: fifthRect.top - listRect.top + fade, fade };
++};
++
++const getFeedFade = (list, previewHeight) => {
++  const listTop = list.getBoundingClientRect().top;
++
++  for (const item of list.children) {
++    const rect = item.getBoundingClientRect();
++    const top = rect.top - listTop;
++
++    if (top < previewHeight && rect.bottom - listTop > previewHeight) {
++      return previewHeight - top;
++    }
++  }
++
++  return 0;
++};
++
++customElements.define(
++  "sidebar-preview",
++  class extends HTMLElement {
++    connectedCallback() {
++      const articleList = this.querySelector(".pf-v6-x-c-recent-articles");
++      const feedList = this.querySelector(".twitterfeed__tweets");
++      const articleFooter = this.querySelector(".pf-v6-x-c-card__footer");
++      const feedFooter = this.querySelector(".twitterfeed__footer");
++
++      if (!articleList) {
++        return;
++      }
++
++      const update = () => {
++        const { height, fade } = getArticlePreview(articleList);
++
++        if (!Number.isFinite(height) || height <= 0) {
++          return;
++        }
++
++        this.style.setProperty(
++          "--pf-x-sidebar-preview-height",
++          `${Math.round(height)}px`,
++        );
++        this.style.setProperty(
++          "--pf-x-sidebar-preview-fade-height",
++          `${Math.round(
++            Math.max(fade, articleFooter?.getBoundingClientRect().height ?? 0),
++          )}px`,
++        );
++
++        if (feedList) {
++          this.style.setProperty(
++            "--pf-x-sidebar-preview-feed-fade-height",
++            `${Math.round(
++              Math.max(
++                getFeedFade(feedList, height),
++                feedFooter?.getBoundingClientRect().height ?? 0,
++              ),
++            )}px`,
++          );
++        }
++      };
++
++      this.observer = new ResizeObserver(update);
++      this.observer.observe(articleList);
++
++      for (const item of articleList.children) {
++        this.observer.observe(item);
++      }
++
++      if (articleFooter) {
++        this.observer.observe(articleFooter);
++      }
++
++      if (feedFooter) {
++        this.observer.observe(feedFooter);
++      }
++
++      const observeFeed = () => {
++        if (!feedList) {
++          return;
++        }
++
++        this.observer.observe(feedList);
++
++        for (const item of feedList.children) {
++          this.observer.observe(item);
++        }
++      };
++
++      observeFeed();
++
++      if (feedList) {
++        this.feedMutations = new MutationObserver(() => {
++          observeFeed();
++          update();
++        });
++        this.feedMutations.observe(feedList, { childList: true });
++      }
++
++      document.fonts?.ready.then(update);
++      update();
++    }
++
++    disconnectedCallback() {
++      this.observer?.disconnect();
++      this.feedMutations?.disconnect();
++    }
++  },
++);
+diff --git a/assets/scss/main.scss b/assets/scss/main.scss
+index d016b1f53c1678a3ee0c2e00d2b8bf74f3145e88..9673c6d65f769336ab55ded9e9c39208ba553910 100644
+--- a/assets/scss/main.scss
++++ b/assets/scss/main.scss
+@@ -49,6 +49,8 @@
+ :root {
+   --pf-x-base-color: #0066cc;
+   --pf-x-header-height: 69px; // Keep in sync with the rendered header height
++  --pf-x-blur-radius: 7.5px;
++  --pf-x-blur-radius--lg: 16px;
+   @media (prefers-color-scheme: dark) {
+     --pf-x-base-color: #92c5f9;
+   }
+@@ -356,8 +358,8 @@   flex-shrink: 0;
+ }
+ 
+ .pf-v6-x-u-blur {
+-  backdrop-filter: blur(7.5px);
+-  -webkit-backdrop-filter: blur(7.5px);
++  backdrop-filter: blur(var(--pf-x-blur-radius));
++  -webkit-backdrop-filter: blur(var(--pf-x-blur-radius));
+   background: color-mix(
+     in srgb,
+     var(--pf-x-base-color) 5%,
+@@ -413,7 +415,7 @@   background: url($bg);
+   background-position: 50%;
+   background-repeat: no-repeat;
+   background-size: cover;
+-  filter: blur(7.5px);
++  filter: blur(var(--pf-x-blur-radius));
+   height: 100%;
+   width: 100%;
+   position: fixed;
+@@ -693,6 +695,28 @@     color: var(--pf-t--color--white);
+   }
+ }
+ 
++.pf-v6-x-c-recent-articles {
++  display: grid;
++  grid-template-columns: minmax(0, 1fr);
++  gap: var(--pf-t--global--spacer--sm);
++  margin: 0;
++  padding: 0;
++  list-style: none;
++
++  @media screen and (min-width: $pf-v6-global--breakpoint--sm) {
++    grid-template-columns: repeat(2, minmax(0, 1fr));
++  }
++
++  > li:not(.pf-v6-x-c-recent-articles__more) > a {
++    display: block;
++    height: 100%;
++  }
++
++  > li .pf-v6-c-card {
++    height: 100%;
++  }
++}
++
+ .pf-v6-l-gallery--max-256 {
+   --pf-v6-l-gallery--GridTemplateColumns--min: 16rem;
+ }
+@@ -862,6 +886,12 @@     }
+   }
+ }
+ 
++#articles > .pf-v6-c-card--articles > .pf-v6-c-card__body {
++  display: flex;
++  flex-direction: column;
++  flex: 1;
++}
++
+ .pf-v6-c-card--articles {
+   @media screen and (max-width: 1128px) {
+     border-top-left-radius: 0;
+@@ -871,6 +901,12 @@     &::before {
+       border-left-width: 0;
+     }
+   }
++}
++
++.pf-v6-x-c-card__footer {
++  display: flex;
++  margin-top: auto;
++  padding-block-start: var(--pf-t--global--spacer--md);
+ }
+ 
+ .pf-v6-c-section--articles > .pf-v6-c-card,
+@@ -954,8 +990,8 @@   position: fixed;
+   inset: 0;
+   z-index: 6;
+   pointer-events: none;
+-  backdrop-filter: blur(7.5px);
+-  -webkit-backdrop-filter: blur(7.5px);
++  backdrop-filter: blur(var(--pf-x-blur-radius));
++  -webkit-backdrop-filter: blur(var(--pf-x-blur-radius));
+ }
+ 
+ .pf-v6-c-page__main--with-effects {
+@@ -1544,3 +1580,168 @@   100% {
+     transform: rotate(360deg);
+   }
+ }
++
++sidebar-preview {
++  --pf-x-sidebar-preview-card-color: var(--pf-x-card-background-color);
++
++  display: block;
++}
++
++sidebar-preview
++  :is(mastodon-feed, bluesky-feed, twitter-feed)
++  > .pf-v6-c-card__title
++  > .pf-v6-c-title {
++  @include pf-v6-u-screen-reader;
++
++  position: static;
++}
++
++sidebar-preview .pf-v6-x-c-recent-articles,
++sidebar-preview .twitterfeed__tweets {
++  max-height: var(--pf-x-sidebar-preview-height, 43.5rem);
++  overflow: hidden;
++}
++
++sidebar-preview .pf-v6-x-c-recent-articles {
++  -webkit-mask-image: linear-gradient(
++    to bottom,
++    black calc(100% - var(--pf-x-sidebar-preview-fade-height, 0px)),
++    transparent
++  );
++  mask-image: linear-gradient(
++    to bottom,
++    black calc(100% - var(--pf-x-sidebar-preview-fade-height, 0px)),
++    transparent
++  );
++}
++
++sidebar-preview .twitterfeed__tweets {
++  -webkit-mask-image: linear-gradient(
++    to bottom,
++    black calc(100% - var(--pf-x-sidebar-preview-feed-fade-height, 0px)),
++    transparent
++  );
++  mask-image: linear-gradient(
++    to bottom,
++    black calc(100% - var(--pf-x-sidebar-preview-feed-fade-height, 0px)),
++    transparent
++  );
++}
++
++sidebar-preview #articles > .pf-v6-c-card--articles > .pf-v6-c-card__body,
++sidebar-preview .twitterfeed {
++  position: relative;
++  padding-block-end: 0;
++}
++
++sidebar-preview .pf-v6-c-card--transparent {
++  position: relative;
++  isolation: isolate;
++  background: transparent !important;
++  -webkit-backdrop-filter: none;
++  backdrop-filter: none;
++}
++
++sidebar-preview .pf-v6-c-card--transparent::after {
++  position: absolute;
++  inset: 0;
++  z-index: -1;
++  border-radius: inherit;
++  content: "";
++  background: var(--pf-x-sidebar-preview-card-color) !important;
++  -webkit-backdrop-filter: blur(var(--pf-x-blur-radius));
++  backdrop-filter: blur(var(--pf-x-blur-radius));
++  pointer-events: none;
++}
++
++sidebar-preview
++  #articles
++  > .pf-v6-c-card--articles
++  > .pf-v6-c-card__body
++  > .pf-v6-x-c-sidebar-overlay,
++sidebar-preview .twitterfeed > .pf-v6-x-c-sidebar-overlay {
++  position: absolute;
++  inset-inline: 0;
++  inset-block-end: 0;
++  z-index: 2;
++  pointer-events: auto;
++  -webkit-backdrop-filter: blur(var(--pf-x-blur-radius--lg));
++  backdrop-filter: blur(var(--pf-x-blur-radius--lg));
++  -webkit-mask-image: linear-gradient(to bottom, transparent, black);
++  mask-image: linear-gradient(to bottom, transparent, black);
++}
++
++sidebar-preview
++  #articles
++  > .pf-v6-c-card--articles
++  > .pf-v6-c-card__body
++  > .pf-v6-x-c-sidebar-overlay {
++  height: var(--pf-x-sidebar-preview-fade-height, 0px);
++}
++
++sidebar-preview .twitterfeed > .pf-v6-x-c-sidebar-overlay {
++  height: var(--pf-x-sidebar-preview-feed-fade-height, 0px);
++}
++
++sidebar-preview
++  #articles
++  > .pf-v6-c-card--articles
++  > .pf-v6-c-card__body
++  > .pf-v6-x-c-card__footer,
++sidebar-preview .twitterfeed > .twitterfeed__footer {
++  position: absolute;
++  inset-inline: 0;
++  inset-block-end: 0;
++  z-index: 3;
++  display: flex;
++  margin: 0;
++  padding: 2rem var(--pf-t--global--spacer--md)
++    var(--pf-t--global--spacer--md);
++  background: linear-gradient(
++    to bottom,
++    transparent,
++    color-mix(
++        in srgb,
++        var(--pf-x-sidebar-preview-card-color) 20%,
++        transparent
++      )
++      12%,
++    color-mix(
++        in srgb,
++        var(--pf-x-sidebar-preview-card-color) 55%,
++        transparent
++      )
++      26%,
++    color-mix(
++        in srgb,
++        var(--pf-x-sidebar-preview-card-color) 85%,
++        transparent
++      )
++      38%,
++    var(--pf-x-sidebar-preview-card-color) 50%,
++    var(--pf-x-sidebar-preview-card-color)
++  );
++  pointer-events: none;
++}
++
++sidebar-preview
++  #articles
++  > .pf-v6-c-card--articles
++  > .pf-v6-c-card__body
++  > .pf-v6-x-c-card__footer
++  .pf-v6-c-button,
++sidebar-preview .twitterfeed > .twitterfeed__footer .pf-v6-c-button {
++  pointer-events: auto;
++}
++
++sidebar-preview > .pf-v6-l-grid > .pf-v6-l-grid__item > section {
++  height: 100%;
++}
++
++sidebar-preview
++  > .pf-v6-l-grid
++  > .pf-v6-l-grid__item
++  > section
++  > .pf-v6-c-card {
++  height: 100%;
++}
+diff --git a/layouts/_partials/recent-article-card.html b/layouts/_partials/recent-article-card.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..94fb395c840c11e44593d2e924c4d0148dcab528
+--- /dev/null
++++ b/layouts/_partials/recent-article-card.html
+@@ -0,0 +1,30 @@
++<li>
++  <a href="{{ .Permalink }}" class="pf-v6-u-color-100 pf-v6-x-m-no-decoration">
++    <div class="pf-v6-c-card pf-m-compact pf-m-clickable">
++      <div class="pf-v6-c-card__header pf-v6-u-p-0">
++        <div class="pf-v6-c-card__header-main pf-v6-c-card__header-main--fluid">
++          <img
++            src="{{ ((index .Resources 0).Resize `500x`).Permalink }}"
++            alt="{{ .Params.HeaderAlt }}"
++            class="pf-v6-c-card__header-main__img"
++          />
++        </div>
++      </div>
++      <div class="pf-v6-c-card__title pf-v6-u-pt-md pf-v6-u-pb-sm">
++        <h3 class="pf-v6-c-card__title-text">
++          {{ .Title }}
++        </h3>
++      </div>
++      {{ if .Params.Excerpt }}
++        <div class="pf-v6-c-card__body pf-v6-u-pb-sm">
++          {{ .Params.Excerpt }}
++        </div>
++      {{ end }}
++      <div
++        class="pf-v6-c-card__footer pf-v6-u-color-200 pf-v6-u-font-size-xs"
++      >
++        {{ .Date | time.Format ":date_long" }}
++      </div>
++    </div>
++  </a>
++</li>
+diff --git a/layouts/_partials/section-home.html b/layouts/_partials/section-home.html
+index a7d26e328bf0bcfd5c744c6dc33a85f220d00e71..c6a84047806ddee85ce9a78021625fdc58d06673 100644
+--- a/layouts/_partials/section-home.html
++++ b/layouts/_partials/section-home.html
+@@ -69,6 +69,7 @@   </section>
+ {{ end }}
+ 
+ 
++<sidebar-preview>
+ <div class="pf-v6-l-grid pf-m-gutter pf-v6-l-grid--max-width">
+   <div class="pf-v6-l-grid__item pf-m-12-col pf-m-7-col-on-lg">
+     <section id="articles">
+@@ -81,55 +82,34 @@         >
+           <h2 class="pf-v6-c-title pf-m-h2">Recent Articles</h2>
+         </div>
+         <div class="pf-v6-c-card__body">
+-          <ul class="pf-v6-l-flex pf-m-column pf-m-space-items-sm">
++          <ul class="pf-v6-x-c-recent-articles">
+             {{ range .Pages }}
+               {{ if eq .Title "Articles" }}
+-                {{ range first 3 .Pages }}
+-                  <li>
+-                    <a
+-                      href="{{ .Permalink }}"
+-                      class="pf-v6-u-color-100 pf-v6-x-m-no-decoration"
+-                    >
+-                      <div class="pf-v6-c-card pf-m-clickable">
+-                        <div class="pf-v6-c-card__header pf-v6-u-p-0">
+-                          <div
+-                            class="pf-v6-c-card__header-main pf-v6-c-card__header-main--fluid"
+-                          >
+-                            <img
+-                              src="{{ ((index .Resources 0).Resize `500x`).Permalink }}"
+-                              alt="{{ .Params.HeaderAlt }}"
+-                              class="pf-v6-c-card__header-main__img"
+-                            />
+-                          </div>
+-                        </div>
+-                        <div
+-                          class="pf-v6-c-card__title pf-v6-u-pt-md pf-v6-u-pb-sm"
+-                        >
+-                          <div class="pf-v6-c-card__title-text">
+-                            {{ .Title }}
+-                          </div>
+-                        </div>
+-                        {{ if .Params.Excerpt }}
+-                          <div class="pf-v6-c-card__body pf-v6-u-pb-sm">
+-                            {{ .Params.Excerpt }}
+-                          </div>
+-                        {{ end }}
+-                        <div class="pf-v6-c-card__footer pf-v6-u-color-200">
+-                          {{ .Date | time.Format ":date_long" }}
+-                        </div>
+-                      </div>
+-                    </a>
+-                  </li>
++                {{ range first 6 .Pages }}
++                  {{ partial "recent-article-card.html" . }}
+                 {{ end }}
+               {{ end }}
+             {{ end }}
+           </ul>
+-
+-          <a href="/articles" class="pf-v6-c-button pf-m-link pf-v6-u-mt-lg">
+-            <span class="pf-v6-c-button__icon pf-m-start">
+-              <i class="fas fa-arrow-right" aria-hidden="true"></i> </span
+-            >All articles</a
+-          >
++          <div
++            class="pf-v6-x-c-sidebar-overlay"
++            aria-hidden="true"
++          ></div>
++          <div class="pf-v6-x-c-card__footer">
++            <a
++              href="{{ with site.GetPage "/articles" }}
++                {{ .RelPermalink }}
++              {{ else }}
++                {{ "articles" | relLangURL }}
++              {{ end }}"
++              class="pf-v6-c-button pf-m-link"
++            >
++              <span class="pf-v6-c-button__icon pf-m-start">
++                <i class="fas fa-arrow-right" aria-hidden="true"></i>
++              </span>
++              All articles
++            </a>
++          </div>
+         </div>
+       </div>
+     </section>
+@@ -146,6 +126,7 @@       {{ end }}
+     </section>
+   </div>
+ </div>
++</sidebar-preview>
+ 
+ {{ if hugo.Data.integrations.github.projects }}
+   <section
+
