@@ -1,0 +1,879 @@
+From b7fc5547efb613be9eba20ca748b475b28cfe4a7 Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Tue, 29 Dec 2026 19:16:16 +0100
+Subject: [PATCH] feat: Unify feed card rendering
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/assets/js/bluesky-feed.js b/assets/js/bluesky-feed.js
+index 2b204853b70fa90de2120b93cc39e8eca4f7bd79..8cd130b484a4f8506c7e543315d5593fcca23ea4 100644
+--- a/assets/js/bluesky-feed.js
++++ b/assets/js/bluesky-feed.js
+@@ -1,77 +1,5 @@
+ import { proxyImageUrl } from "./image-proxy.js";
+-
+-const itemTemplate = document.createElement("template");
+-itemTemplate.innerHTML = [
+-  "<li>",
+-  '<a class="pf-v6-c-card pf-m-plain pf-m-clickable pf-v6-u-color-100 pf-v6-display-flex pf-v6-u-flex-direction-column pf-m-align-items-flex-start pf-v6-c-card__body pf-v6-u-p-md pf-v6-x-m-no-decoration" target="_blank" data-slot="link">',
+-  '<div class="pf-v6-u-mb-sm pf-v6-l-flex pf-m-align-items-center">',
+-  '<img class="pf-v6-c-avatar pf-v6-x-c-avatar--social pf-v6-u-mr-sm" data-slot="avatar" />',
+-  '<div class="pf-v6-u-display-flex pf-v6-u-flex-direction-column">',
+-  '<span class="pf-v6-x-c-avatar--social__suffix--end" data-slot="display-name"></span>',
+-  '<span class="pf-v6-u-color-200 pf-v6-x-c-avatar--social__suffix--center" data-slot="username"></span>',
+-  '<span class="pf-v6-u-color-200 pf-v6-x-c-avatar--social__suffix--end" data-slot="timestamp"></span>',
+-  "</div>",
+-  "</div>",
+-  '<div class="pf-v6-u-w-100">',
+-  '<div class="pf-v6-u-py-sm pf-v6-x-u-overflow-x-auto" data-slot="body"></div>',
+-  '<div class="pf-v6-l-gallery pf-m-gutter pf-v6-u-my-sm" data-slot="media"></div>',
+-  '<div class="pf-v6-l-flex pf-m-justify-content-space-around pf-m-align-items-center pf-v6-u-color-200 pf-v6-u-mt-sm">',
+-  '<span class="pf-v6-l-flex pf-m-align-items-center pf-m-space-items-sm"><i class="fas fa-comments"></i><span data-slot="replies"></span></span>',
+-  '<span class="pf-v6-l-flex pf-m-align-items-center pf-m-space-items-sm"><i class="fas fa-retweet"></i><span data-slot="reblogs"></span></span>',
+-  '<span class="pf-v6-l-flex pf-m-align-items-center pf-m-space-items-sm"><i class="fas fa-heart"></i><span data-slot="favorites"></span></span>',
+-  "</div>",
+-  "</div>",
+-  "</a>",
+-  "</li>",
+-].join("");
+-
+-const renderItem = (tweet, feed, api) => {
+-  const clone = itemTemplate.content.cloneNode(true);
+-  const $ = (slot) => clone.querySelector(`[data-slot="${slot}"]`);
+-
+-  $("link").href = tweet.url;
+-
+-  $("avatar").src = proxyImageUrl(feed.userProfilePictureURL, api, "sm");
+-  $("avatar").alt = `Profile picture of ${feed.userDisplayName}`;
+-
+-  $("display-name").innerText = feed.userDisplayName;
+-  $("username").innerText = " @" + feed.username;
+-  $("timestamp").innerText = new Date(tweet.timestamp).toLocaleString();
+-
+-  $("body").innerHTML = tweet.body;
+-
+-  const gallery = $("media");
+-  if (tweet.media.length > 0) {
+-    tweet.media.slice(0, 2).forEach((media) => {
+-      const el = document.createElement("div");
+-      el.classList.add("pf-v6-l-gallery__item");
+-
+-      let attachment;
+-      if (media.isVideo) {
+-        attachment = document.createElement("video");
+-        attachment.controls = true;
+-      } else {
+-        attachment = document.createElement("img");
+-        attachment.alt = media.altText;
+-      }
+-
+-      attachment.src = proxyImageUrl(media.url, api, "md");
+-      attachment.classList.add("pf-v6-u-w-100");
+-
+-      el.appendChild(attachment);
+-
+-      gallery.appendChild(el);
+-    });
+-  } else {
+-    gallery.remove();
+-  }
+-
+-  $("replies").textContent = tweet.repliesCount;
+-  $("reblogs").textContent = tweet.reblogsCount;
+-  $("favorites").textContent = tweet.favoritesCount;
+-
+-  return clone;
+-};
++import { renderFeedItem } from "./feed-item.js";
+ 
+ customElements.define(
+   "bluesky-feed",
+@@ -103,9 +31,17 @@       this.querySelectorAll(".twitterfeed__user__url").forEach((el) => {
+         el.href = blueskyFeed.userURL;
+       });
+ 
+-      blueskyFeed.posts.map((tweet) => {
++      this.querySelectorAll(".twitterfeed__skeleton").forEach((el) => {
++        el.remove();
++      });
++
++      blueskyFeed.posts.forEach((post) => {
+         this.querySelector(".twitterfeed__tweets").appendChild(
+-          renderItem(tweet, blueskyFeed, api),
++          renderFeedItem(post, api, {
++            avatarUrl: blueskyFeed.userProfilePictureURL,
++            displayName: blueskyFeed.userDisplayName,
++            username: blueskyFeed.username,
++          }),
+         );
+       });
+     }
+diff --git a/assets/js/feed-item.js b/assets/js/feed-item.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..b37a33c341f56b25fc6db0011b745b9d2b4ce146
+--- /dev/null
++++ b/assets/js/feed-item.js
+@@ -0,0 +1,121 @@
++import { proxyImageUrl } from "./image-proxy.js";
++
++const template = document.createElement("template");
++template.innerHTML = [
++  '<li class="twitterfeed__post">',
++  '<div class="twitterfeed__post__header">',
++  '<img class="pf-v6-c-avatar twitterfeed__post__avatar" data-slot="avatar" alt="" />',
++  '<div class="twitterfeed__post__author">',
++  '<span class="twitterfeed__post__display-name" data-slot="display-name"></span>',
++  '<span class="twitterfeed__post__username pf-v6-u-color-200" data-slot="username"></span>',
++  "</div>",
++  "</div>",
++  '<div class="twitterfeed__post__body pf-v6-x-u-overflow-x-auto" data-slot="body"></div>',
++  '<div class="pf-v6-l-gallery pf-m-gutter twitterfeed__post__media" data-slot="media"></div>',
++  '<div class="twitterfeed__post__meta pf-v6-u-color-200">',
++  '<a class="twitterfeed__post__timestamp" target="_blank" rel="noopener" data-slot="link">',
++  '<time data-slot="timestamp"></time>',
++  '<i class="fas fa-arrow-up-right-from-square" aria-hidden="true"></i>',
++  "</a>",
++  '<div class="twitterfeed__post__stats" data-slot="stats">',
++  '<span class="twitterfeed__post__stat"><i class="fas fa-comments" aria-hidden="true"></i><span data-slot="replies"></span></span>',
++  '<span class="twitterfeed__post__stat"><i class="fas fa-retweet" aria-hidden="true"></i><span data-slot="reblogs"></span></span>',
++  '<span class="twitterfeed__post__stat"><i class="fas fa-heart" aria-hidden="true"></i><span data-slot="favorites"></span></span>',
++  "</div>",
++  "</div>",
++  "</li>",
++].join("");
++
++const formatTimestamp = (date) =>
++  date.toLocaleString(undefined, {
++    month: "short",
++    day: "numeric",
++    hour: "numeric",
++    minute: "2-digit",
++  });
++
++export const renderFeedItem = (
++  tweet,
++  api,
++  {
++    avatarUrl,
++    displayName = "",
++    username = "",
++    includeMedia = true,
++    includeStats = true,
++    proxyBodyImages = false,
++  } = {},
++) => {
++  const clone = template.content.cloneNode(true);
++  const $ = (slot) => clone.querySelector(`[data-slot="${slot}"]`);
++  const date = new Date(tweet.timestamp);
++
++  const avatar = $("avatar");
++  if (avatarUrl) {
++    avatar.src = proxyImageUrl(avatarUrl, api, "sm");
++    avatar.alt = displayName;
++    avatar.title = displayName;
++  } else {
++    avatar.remove();
++  }
++
++  $("display-name").textContent = displayName;
++  const usernameElement = $("username");
++  if (username) {
++    usernameElement.textContent = `@${username}`;
++  } else {
++    usernameElement.remove();
++  }
++
++  $("link").href = tweet.url;
++
++  const timestamp = $("timestamp");
++  timestamp.dateTime = date.toISOString();
++  timestamp.textContent = formatTimestamp(date);
++  timestamp.title = date.toLocaleString();
++
++  const body = $("body");
++  body.innerHTML = tweet.body;
++
++  if (proxyBodyImages) {
++    body.querySelectorAll("img").forEach((img) => {
++      img.src = proxyImageUrl(img.src, api, "sm");
++    });
++  }
++
++  const gallery = $("media");
++  if (includeMedia && tweet.media?.length) {
++    tweet.media.slice(0, 2).forEach((media) => {
++      const el = document.createElement("div");
++      el.classList.add("pf-v6-l-gallery__item");
++
++      let attachment;
++      if (media.isVideo) {
++        attachment = document.createElement("video");
++        attachment.controls = true;
++      } else {
++        attachment = document.createElement("img");
++        attachment.alt = media.altText;
++      }
++
++      attachment.src = proxyImageUrl(media.url, api, "md");
++      attachment.classList.add("pf-v6-u-w-100");
++
++      el.appendChild(attachment);
++
++      gallery.appendChild(el);
++    });
++  } else {
++    gallery.remove();
++  }
++
++  if (includeStats) {
++    $("replies").textContent = tweet.repliesCount ?? 0;
++    $("reblogs").textContent = tweet.reblogsCount ?? 0;
++    $("favorites").textContent = tweet.favoritesCount ?? 0;
++  } else {
++    $("stats").remove();
++  }
++
++  return clone;
++};
+diff --git a/assets/js/mastodon-feed.js b/assets/js/mastodon-feed.js
+index e31b3ecfd719b059e31da657d4a9bfd99b94df17..9cf0892972cfe07df7effac1d4eed2a5a92e3344 100644
+--- a/assets/js/mastodon-feed.js
++++ b/assets/js/mastodon-feed.js
+@@ -1,81 +1,5 @@
+ import { proxyImageUrl } from "./image-proxy.js";
+-
+-const itemTemplate = document.createElement("template");
+-itemTemplate.innerHTML = [
+-  "<li>",
+-  '<a class="pf-v6-c-card pf-m-plain pf-m-clickable pf-v6-u-color-100 pf-v6-display-flex pf-v6-u-flex-direction-column pf-m-align-items-flex-start pf-v6-c-card__body pf-v6-u-p-md pf-v6-x-m-no-decoration" target="_blank" data-slot="link">',
+-  '<div class="pf-v6-u-mb-sm pf-v6-l-flex pf-m-align-items-center">',
+-  '<img class="pf-v6-c-avatar pf-v6-x-c-avatar--social pf-v6-u-mr-sm" data-slot="avatar" />',
+-  '<div class="pf-v6-u-display-flex pf-v6-u-flex-direction-column">',
+-  '<span class="pf-v6-x-c-avatar--social__suffix--end" data-slot="display-name"></span>',
+-  '<span class="pf-v6-u-color-200 pf-v6-x-c-avatar--social__suffix--center" data-slot="username"></span>',
+-  '<span class="pf-v6-u-color-200 pf-v6-x-c-avatar--social__suffix--end" data-slot="timestamp"></span>',
+-  "</div>",
+-  "</div>",
+-  '<div class="pf-v6-u-w-100">',
+-  '<div class="pf-v6-u-py-sm pf-v6-x-u-overflow-x-auto" data-slot="body"></div>',
+-  '<div class="pf-v6-l-gallery pf-m-gutter pf-v6-u-my-sm" data-slot="media"></div>',
+-  '<div class="pf-v6-l-flex pf-m-justify-content-space-around pf-m-align-items-center pf-v6-u-color-200 pf-v6-u-mt-sm">',
+-  '<span class="pf-v6-l-flex pf-m-align-items-center pf-m-space-items-sm"><i class="fas fa-comments"></i><span data-slot="replies"></span></span>',
+-  '<span class="pf-v6-l-flex pf-m-align-items-center pf-m-space-items-sm"><i class="fas fa-retweet"></i><span data-slot="reblogs"></span></span>',
+-  '<span class="pf-v6-l-flex pf-m-align-items-center pf-m-space-items-sm"><i class="fas fa-heart"></i><span data-slot="favorites"></span></span>',
+-  "</div>",
+-  "</div>",
+-  "</a>",
+-  "</li>",
+-].join("");
+-
+-const renderItem = (tweet, feed, api) => {
+-  const clone = itemTemplate.content.cloneNode(true);
+-  const $ = (slot) => clone.querySelector(`[data-slot="${slot}"]`);
+-
+-  $("link").href = tweet.url;
+-
+-  $("avatar").src = proxyImageUrl(feed.userProfilePictureURL, api, "sm");
+-  $("avatar").alt = `Profile picture of ${feed.userDisplayName}`;
+-
+-  $("display-name").innerText = feed.userDisplayName;
+-  $("username").innerText = " @" + feed.username;
+-  $("timestamp").innerText = new Date(tweet.timestamp).toLocaleString();
+-
+-  const body = $("body");
+-  body.innerHTML = tweet.body;
+-  body.querySelectorAll("img").forEach((img) => {
+-    img.src = proxyImageUrl(img.src, api, "sm");
+-  });
+-
+-  const gallery = $("media");
+-  if (tweet.media.length > 0) {
+-    tweet.media.slice(0, 2).forEach((media) => {
+-      const el = document.createElement("div");
+-      el.classList.add("pf-v6-l-gallery__item");
+-
+-      let attachment;
+-      if (media.isVideo) {
+-        attachment = document.createElement("video");
+-        attachment.controls = true;
+-      } else {
+-        attachment = document.createElement("img");
+-        attachment.alt = media.altText;
+-      }
+-
+-      attachment.src = proxyImageUrl(media.url, api, "md");
+-      attachment.classList.add("pf-v6-u-w-100");
+-
+-      el.appendChild(attachment);
+-
+-      gallery.appendChild(el);
+-    });
+-  } else {
+-    gallery.remove();
+-  }
+-
+-  $("replies").textContent = tweet.repliesCount;
+-  $("reblogs").textContent = tweet.reblogsCount;
+-  $("favorites").textContent = tweet.favoritesCount;
+-
+-  return clone;
+-};
++import { renderFeedItem } from "./feed-item.js";
+ 
+ customElements.define(
+   "mastodon-feed",
+@@ -105,9 +29,14 @@       this.querySelectorAll(".twitterfeed__skeleton").forEach((el) => {
+         el.remove();
+       });
+ 
+-      mastodonFeed.toots.map((tweet) => {
++      mastodonFeed.toots.forEach((tweet) => {
+         this.querySelector(".twitterfeed__tweets").appendChild(
+-          renderItem(tweet, mastodonFeed, api),
++          renderFeedItem(tweet, api, {
++            avatarUrl: mastodonFeed.userProfilePictureURL,
++            displayName: mastodonFeed.userDisplayName,
++            username: mastodonFeed.username,
++            proxyBodyImages: true,
++          }),
+         );
+       });
+     }
+diff --git a/assets/js/twitter-feed.js b/assets/js/twitter-feed.js
+index baece66b3edf1dcc2fa4a0de796e3cd671d55c10..2e377167f12d46accd2fa7236a6d586c3fed015a 100644
+--- a/assets/js/twitter-feed.js
++++ b/assets/js/twitter-feed.js
+@@ -1,45 +1,5 @@
+ import { proxyImageUrl } from "./image-proxy.js";
+-
+-const itemTemplate = document.createElement("template");
+-itemTemplate.innerHTML = [
+-  "<li>",
+-  '<a class="pf-v6-c-card pf-m-plain pf-m-clickable pf-v6-u-color-100 pf-v6-display-flex pf-v6-u-flex-direction-column pf-m-align-items-flex-start pf-v6-c-card__body pf-v6-u-p-md pf-v6-x-m-no-decoration" target="_blank" data-slot="link">',
+-  '<div class="pf-v6-u-mb-sm pf-v6-l-flex pf-m-align-items-center">',
+-  '<img class="pf-v6-c-avatar pf-v6-x-c-avatar--social pf-v6-u-mr-sm" data-slot="avatar" />',
+-  '<div class="pf-v6-u-display-flex pf-v6-u-flex-direction-column">',
+-  '<span class="pf-v6-x-c-avatar--social__suffix--end" data-slot="display-name"></span>',
+-  '<span class="pf-v6-u-color-200 pf-v6-x-c-avatar--social__suffix--end" data-slot="timestamp"></span>',
+-  '<span class="pf-v6-u-color-200" data-slot="username"></span>',
+-  "</div>",
+-  "</div>",
+-  '<div class="pf-v6-u-w-100">',
+-  '<div class="pf-v6-u-py-sm pf-v6-x-u-overflow-x-auto twitterfeed__tweets__content" data-slot="body"></div>',
+-  "</div>",
+-  "</a>",
+-  "</li>",
+-].join("");
+-
+-const renderItem = (tweet, feed, api) => {
+-  const clone = itemTemplate.content.cloneNode(true);
+-  const $ = (slot) => clone.querySelector(`[data-slot="${slot}"]`);
+-
+-  $("link").href = tweet.url;
+-
+-  $("avatar").src = proxyImageUrl(feed.userProfilePictureURL, api, "sm");
+-  $("avatar").alt = `Profile picture of ${feed.userDisplayName}`;
+-
+-  $("display-name").innerText = feed.userDisplayName;
+-  $("timestamp").innerText = new Date(tweet.timestamp).toLocaleString();
+-  $("username").innerText = " @" + feed.username;
+-
+-  const body = $("body");
+-  body.innerHTML = tweet.body;
+-  body.querySelectorAll("img").forEach((img) => {
+-    img.src = proxyImageUrl(img.src, api, "sm");
+-  });
+-
+-  return clone;
+-};
++import { renderFeedItem } from "./feed-item.js";
+ 
+ customElements.define(
+   "twitter-feed",
+@@ -65,9 +25,20 @@       this.querySelectorAll(".twitterfeed__user__url").forEach((el) => {
+         el.href = twitterFeed.userURL;
+       });
+ 
+-      twitterFeed.tweets.map((tweet) => {
++      this.querySelectorAll(".twitterfeed__skeleton").forEach((el) => {
++        el.remove();
++      });
++
++      twitterFeed.tweets.forEach((tweet) => {
+         this.querySelector(".twitterfeed__tweets").appendChild(
+-          renderItem(tweet, twitterFeed, api),
++          renderFeedItem(tweet, api, {
++            avatarUrl: twitterFeed.userProfilePictureURL,
++            displayName: twitterFeed.userDisplayName,
++            username: twitterFeed.username,
++            includeMedia: false,
++            includeStats: false,
++            proxyBodyImages: true,
++          }),
+         );
+       });
+     }
+diff --git a/assets/scss/main.scss b/assets/scss/main.scss
+index 4a1c0742214c6126c062511473367ea58c57df9c..d016b1f53c1678a3ee0c2e00d2b8bf74f3145e88 100644
+--- a/assets/scss/main.scss
++++ b/assets/scss/main.scss
+@@ -1056,10 +1056,6 @@     display: none;
+   }
+ }
+ 
+-.twitterfeed__tweets__content img {
+-  @extend .pf-v6-u-mt-md;
+-}
+-
+ .pf-v6-x-c-project__icon {
+   @extend .pf-v6-u-mr-xs;
+   max-width: 2rem;
+@@ -1097,8 +1093,206 @@     max-inline-size: none;
+   }
+ }
+ 
++.twitterfeed__tweets {
++  display: flex;
++  flex-direction: column;
++  margin: 0;
++  padding: 0;
++  list-style: none;
++}
++
++.twitterfeed__tweets > li {
++  padding-block: var(--pf-t--global--spacer--sm);
++  border-block-start: var(--pf-t--global--border--width--divider--default) solid
++    var(--pf-t--global--border--color--default);
++}
++
++.twitterfeed__tweets > li:first-child {
++  padding-block-start: 0;
++  border-block-start: 0;
++}
++
++.twitterfeed__tweets > li.twitterfeed__skeleton {
++  border-block-start-color: transparent;
++}
++
+ .twitterfeed {
+-  margin-top: -1rem;
++  display: flex;
++  flex-direction: column;
++  flex: 1;
++}
++
++.twitterfeed__footer {
++  display: flex;
++  margin-top: auto;
++  padding-block-start: var(--pf-t--global--spacer--md);
++}
++
++.twitterfeed__post {
++  position: relative;
++  isolation: isolate;
++  display: flex;
++  flex-direction: column;
++  gap: var(--pf-t--global--spacer--sm);
++}
++
++.twitterfeed__post__header {
++  display: flex;
++  align-items: center;
++  gap: var(--pf-t--global--spacer--sm);
++}
++
++.twitterfeed__post__avatar {
++  width: 1.5rem;
++  height: 1.5rem;
++  flex-shrink: 0;
++}
++
++.twitterfeed__post__author {
++  display: flex;
++  flex-wrap: wrap;
++  align-items: center;
++  column-gap: var(--pf-t--global--spacer--xs);
++  row-gap: 0;
++  min-width: 0;
++}
++
++.twitterfeed__post__display-name {
++  font-weight: var(--pf-t--global--font--weight--body--bold);
++  text-underline-offset: max(
++    var(--pf-t--global--text-decoration--offset--default),
++    0.28em
++  );
++  transition: ease text-underline-offset 0.3s;
++}
++
++.twitterfeed__post__username {
++  font-size: var(--pf-t--global--font--size--xs);
++  text-underline-offset: max(
++    var(--pf-t--global--text-decoration--offset--default),
++    0.28em
++  );
++  transition: ease text-underline-offset 0.3s;
++
++  &::before {
++    margin-inline-end: var(--pf-t--global--spacer--xs);
++    content: "·";
++  }
++}
++
++.twitterfeed__post__body {
++  overflow-wrap: anywhere;
++
++  > :first-child {
++    margin-block-start: 0;
++  }
++
++  > :last-child {
++    margin-block-end: 0;
++  }
++
++  p {
++    margin-block: var(--pf-t--global--spacer--sm);
++  }
++
++  img {
++    max-width: 100%;
++    height: auto;
++    margin-block-start: var(--pf-t--global--spacer--sm);
++  }
++
++  a,
++  button,
++  video,
++  iframe,
++  audio {
++    position: relative;
++    z-index: 1;
++  }
++}
++
++.twitterfeed__post__media {
++  margin: 0;
++
++  video {
++    position: relative;
++    z-index: 1;
++  }
++}
++
++.twitterfeed__post__meta {
++  display: flex;
++  align-items: center;
++  justify-content: space-between;
++  gap: var(--pf-t--global--spacer--sm);
++  font-size: var(--pf-t--global--font--size--xs);
++}
++
++.twitterfeed__post__timestamp {
++  display: inline-flex;
++  align-items: center;
++  gap: var(--pf-t--global--spacer--xs);
++  color: inherit;
++  font-size: var(--pf-t--global--font--size--xs);
++  text-decoration: none;
++  text-underline-offset: max(
++    var(--pf-t--global--text-decoration--offset--default),
++    0.28em
++  );
++  transition: ease text-underline-offset 0.3s;
++
++  &:hover,
++  &:focus {
++    text-decoration-line: var(
++      --pf-t--global--text-decoration--link--line--hover
++    );
++    text-decoration-style: var(
++      --pf-t--global--text-decoration--link--style--hover
++    );
++    text-decoration-color: var(--pf-t--global--text-decoration--color--hover);
++    text-underline-offset: max(
++      var(--pf-t--global--text-decoration--offset--hover),
++      0.33em
++    );
++  }
++
++  &::after {
++    position: absolute;
++    inset: 0;
++    z-index: 0;
++    content: "";
++  }
++}
++
++.twitterfeed__post:hover,
++.twitterfeed__post:focus-within {
++  .twitterfeed__post__display-name,
++  .twitterfeed__post__username {
++    text-decoration-line: var(
++      --pf-t--global--text-decoration--link--line--hover
++    );
++    text-decoration-style: var(
++      --pf-t--global--text-decoration--link--style--hover
++    );
++    text-decoration-color: var(--pf-t--global--text-decoration--color--hover);
++    text-underline-offset: max(
++      var(--pf-t--global--text-decoration--offset--hover),
++      0.33em
++    );
++  }
++}
++
++.twitterfeed__post__stats {
++  display: flex;
++  align-items: center;
++  gap: var(--pf-t--global--spacer--sm);
++  font-size: var(--pf-t--global--font--size--xs);
++}
++
++.twitterfeed__post__stat {
++  display: inline-flex;
++  align-items: center;
++  gap: var(--pf-t--global--spacer--xs);
+ }
+ 
+ a.pf-v6-c-button.pf-m-primary,
+@@ -1193,17 +1387,12 @@ .pf-v6-l-gallery.pf-m-gutter {
+   --pf-v6-l-gallery--m-gutter--GridGap: var(--pf-t--global--spacer--sm);
+ }
+ 
+-.pf-v6-x-c-avatar--social {
+-  height: 50px;
+-  width: 50px;
++.twitterfeed__skeleton__timestamp {
++  width: 5rem;
++}
+ 
+-  &__suffix--center {
+-    margin-left: 2px;
+-  }
+-
+-  &__suffix--end {
+-    margin-left: -2px;
+-  }
++.twitterfeed__skeleton__username {
++  width: 4rem;
+ }
+ 
+ .twitterfeed__skeleton__stat {
+diff --git a/layouts/_partials/blueskyfeed.html b/layouts/_partials/blueskyfeed.html
+index f3355aa278dc0867272fc382d68ef675c0d08e59..59dfad799b477018794de976f0c5778a9fc63bde 100644
+--- a/layouts/_partials/blueskyfeed.html
++++ b/layouts/_partials/blueskyfeed.html
+@@ -43,18 +43,22 @@           </p>
+         </div>
+       </div>
+     {{ else }}
+-      <ul
+-        class="twitterfeed__tweets pf-v6-l-flex pf-m-column pf-m-space-items-sm"
+-      ></ul>
++      {{ partial "feed-skeleton.html" (dict "ShowStats" true) }}
++      <div
++        class="pf-v6-x-c-sidebar-overlay"
++        aria-hidden="true"
++      ></div>
+ 
+-      <a
+-        target="_blank"
+-        class="twitterfeed__user__url pf-v6-c-button pf-m-link pf-v6-u-mt-lg"
+-      >
+-        <span class="pf-v6-c-button__icon pf-m-start">
+-          <i class="fas fa-arrow-right" aria-hidden="true"></i> </span
+-        >All skeets</a
+-      >
++      <div class="twitterfeed__footer">
++        <a
++          target="_blank"
++          class="twitterfeed__user__url pf-v6-c-button pf-m-link"
++        >
++          <span class="pf-v6-c-button__icon pf-m-start">
++            <i class="fas fa-arrow-right" aria-hidden="true"></i> </span
++          >All skeets</a
++        >
++      </div>
+     {{ end }}
+   </div>
+ </bluesky-feed>
+diff --git a/layouts/_partials/feed-skeleton.html b/layouts/_partials/feed-skeleton.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..6d658dcdb894c0317a250c07a350da5f3cafa298
+--- /dev/null
++++ b/layouts/_partials/feed-skeleton.html
+@@ -0,0 +1,45 @@
++<ul class="twitterfeed__tweets">
++  {{ $showStats := .ShowStats }}
++  {{ range seq 6 }}
++    <li class="twitterfeed__post twitterfeed__skeleton">
++      <div class="twitterfeed__post__header">
++        <div
++          class="pf-v6-c-skeleton pf-m-circle twitterfeed__post__avatar"
++        ></div>
++        <div class="twitterfeed__post__author">
++          <div class="pf-v6-c-skeleton pf-m-text-sm pf-m-width-md"></div>
++          <div
++            class="pf-v6-c-skeleton pf-m-text-sm twitterfeed__skeleton__username"
++          ></div>
++        </div>
++      </div>
++      <div class="twitterfeed__post__body">
++        <div
++          class="pf-v6-c-skeleton pf-m-text-md pf-v6-u-mb-xs pf-v6-u-w-100"
++        ></div>
++        <div
++          class="pf-v6-c-skeleton pf-m-text-md pf-v6-u-mb-xs pf-v6-u-w-100"
++        ></div>
++        <div class="pf-v6-c-skeleton pf-m-text-md pf-m-width-lg"></div>
++      </div>
++      <div class="twitterfeed__post__meta">
++        <div
++          class="pf-v6-c-skeleton pf-m-text-sm twitterfeed__skeleton__timestamp"
++        ></div>
++        {{ if $showStats }}
++          <div class="twitterfeed__post__stats">
++            <div
++              class="pf-v6-c-skeleton pf-m-text-sm twitterfeed__skeleton__stat"
++            ></div>
++            <div
++              class="pf-v6-c-skeleton pf-m-text-sm twitterfeed__skeleton__stat"
++            ></div>
++            <div
++              class="pf-v6-c-skeleton pf-m-text-sm twitterfeed__skeleton__stat"
++            ></div>
++          </div>
++        {{ end }}
++      </div>
++    </li>
++  {{ end }}
++</ul>
+diff --git a/layouts/_partials/mastodonfeed.html b/layouts/_partials/mastodonfeed.html
+index 56be71580fd8acaa93aea46f2d6e6a7299db73a6..0c8bd68c2121a5531f3e51095169ab733dc562d3 100644
+--- a/layouts/_partials/mastodonfeed.html
++++ b/layouts/_partials/mastodonfeed.html
+@@ -43,69 +43,22 @@           </p>
+         </div>
+       </div>
+     {{ else }}
+-      <ul
+-        class="twitterfeed__tweets pf-v6-l-flex pf-m-column pf-m-space-items-sm"
+-      >
+-        {{ range seq 3 }}
+-          <li class="twitterfeed__skeleton">
+-            <div
+-              class="pf-v6-c-card pf-m-plain pf-v6-u-color-100 pf-v6-display-flex pf-v6-u-flex-direction-column pf-m-align-items-flex-start pf-v6-c-card__body pf-v6-u-p-md"
+-            >
+-              <div class="pf-v6-u-mb-sm pf-v6-l-flex pf-m-align-items-center">
+-                <div
+-                  class="pf-v6-c-skeleton pf-m-circle pf-v6-x-c-avatar--social pf-v6-u-mr-sm"
+-                ></div>
+-                <div class="pf-v6-u-display-flex pf-v6-u-flex-direction-column">
+-                  <div
+-                    class="pf-v6-c-skeleton pf-m-text-sm pf-m-width-md pf-v6-u-mb-xs"
+-                  ></div>
+-                  <div
+-                    class="pf-v6-c-skeleton pf-m-text-sm pf-m-width-sm pf-v6-u-mb-xs pf-v6-u-ml-xs"
+-                  ></div>
+-                  <div
+-                    class="pf-v6-c-skeleton pf-m-text-sm pf-m-width-md"
+-                  ></div>
+-                </div>
+-              </div>
+-              <div class="pf-v6-u-w-100">
+-                <div class="pf-v6-u-py-sm">
+-                  <div
+-                    class="pf-v6-c-skeleton pf-m-text-md pf-v6-u-mb-xs pf-v6-u-w-100"
+-                  ></div>
+-                  <div
+-                    class="pf-v6-c-skeleton pf-m-text-md pf-v6-u-mb-xs pf-v6-u-w-100"
+-                  ></div>
+-                  <div
+-                    class="pf-v6-c-skeleton pf-m-text-md pf-m-width-lg"
+-                  ></div>
+-                </div>
+-                <div
+-                  class="pf-v6-l-flex pf-m-justify-content-space-around pf-m-align-items-center pf-v6-u-mt-sm"
+-                >
+-                  <div
+-                    class="pf-v6-c-skeleton pf-m-text-md twitterfeed__skeleton__stat"
+-                  ></div>
+-                  <div
+-                    class="pf-v6-c-skeleton pf-m-text-md twitterfeed__skeleton__stat"
+-                  ></div>
+-                  <div
+-                    class="pf-v6-c-skeleton pf-m-text-md twitterfeed__skeleton__stat"
+-                  ></div>
+-                </div>
+-              </div>
+-            </div>
+-          </li>
+-        {{ end }}
+-      </ul>
++      {{ partial "feed-skeleton.html" (dict "ShowStats" true) }}
++      <div
++        class="pf-v6-x-c-sidebar-overlay"
++        aria-hidden="true"
++      ></div>
+ 
+-      <a
+-        target="_blank"
+-        class="twitterfeed__user__url pf-v6-c-button pf-m-link pf-v6-u-mt-lg"
+-      >
+-        <span class="pf-v6-c-button__icon pf-m-start">
+-          <i class="fas fa-arrow-right" aria-hidden="true"></i> </span
+-        >All toots</a
+-      >
++      <div class="twitterfeed__footer">
++        <a
++          target="_blank"
++          class="twitterfeed__user__url pf-v6-c-button pf-m-link"
++        >
++          <span class="pf-v6-c-button__icon pf-m-start">
++            <i class="fas fa-arrow-right" aria-hidden="true"></i> </span
++          >All toots</a
++        >
++      </div>
+     {{ end }}
+   </div>
+ </mastodon-feed>
+diff --git a/layouts/_partials/twitterfeed.html b/layouts/_partials/twitterfeed.html
+index 2d824478760faa85b3eb18d9f9f51421d158e4d7..287f80510fae02ce20622ce27444787bae0ef819 100644
+--- a/layouts/_partials/twitterfeed.html
++++ b/layouts/_partials/twitterfeed.html
+@@ -72,19 +72,22 @@           </div>
+         </div>
+       {{ end }}
+ 
++      {{ partial "feed-skeleton.html" (dict "ShowStats" false) }}
++      <div
++        class="pf-v6-x-c-sidebar-overlay"
++        aria-hidden="true"
++      ></div>
+ 
+-      <ul
+-        class="twitterfeed__tweets pf-v6-l-flex pf-m-column pf-m-space-items-sm"
+-      ></ul>
+-
+-      <a
+-        target="_blank"
+-        class="twitterfeed__user__url pf-v6-c-button pf-m-link pf-v6-u-mt-lg"
+-      >
+-        <span class="pf-v6-c-button__icon pf-m-start">
+-          <i class="fas fa-arrow-right" aria-hidden="true"></i> </span
+-        >All tweets</a
+-      >
++      <div class="twitterfeed__footer">
++        <a
++          target="_blank"
++          class="twitterfeed__user__url pf-v6-c-button pf-m-link"
++        >
++          <span class="pf-v6-c-button__icon pf-m-start">
++            <i class="fas fa-arrow-right" aria-hidden="true"></i> </span
++          >All tweets</a
++        >
++      </div>
+     {{ end }}
+   </div>
+ </twitter-feed>
+
