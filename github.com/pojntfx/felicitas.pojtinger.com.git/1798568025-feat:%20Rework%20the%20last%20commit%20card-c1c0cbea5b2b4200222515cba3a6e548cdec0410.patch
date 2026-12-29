@@ -1,0 +1,418 @@
+From c1c0cbea5b2b4200222515cba3a6e548cdec0410 Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Tue, 29 Dec 2026 19:13:45 +0100
+Subject: [PATCH] feat: Rework the last commit card
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/assets/js/last-commit.js b/assets/js/last-commit.js
+index 11d073ce852ce54341631de540c121a9b580e135..8bfe2fea6b96395ac468278a024f1abc749f26cc 100644
+--- a/assets/js/last-commit.js
++++ b/assets/js/last-commit.js
+@@ -1,5 +1,21 @@
+ import { proxyImageUrl } from "./image-proxy.js";
+ 
++const waitForImages = (images) =>
++  Promise.all(
++    images.map(
++      (image) =>
++        new Promise((resolve) => {
++          if (image.complete) {
++            resolve();
++            return;
++          }
++
++          image.addEventListener("load", resolve, { once: true });
++          image.addEventListener("error", resolve, { once: true });
++        }),
++    ),
++  );
++
+ customElements.define(
+   "last-commit",
+   class extends HTMLElement {
+@@ -13,6 +29,8 @@
+       const lastCommit = await (await fetch(`${api}/forges?${params}`)).json();
+ 
+       const forgeIcon = this.querySelector(".lastcommit__forge__icon");
++      const followerBadge = this.querySelector("#lastcommit__user__url__img");
++
+       forgeIcon.src = lastCommit.forgeIcon;
+       forgeIcon.alt = lastCommit.forgeDomain;
+ 
+@@ -23,19 +41,14 @@       this.querySelectorAll(".lastcommit__user__url").forEach((el) => {
+         el.href = lastCommit.userURL;
+       });
+ 
+-      const img = this.querySelector("#lastcommit__user__url__img");
+-
+-      img.alt =
++      followerBadge.alt =
+         lastCommit.username +
+         " with " +
+         lastCommit.userFollowerCount +
+         " followers";
+-      const followerBadge = `https://img.shields.io/badge/%40${encodeURIComponent(lastCommit.username)}-${lastCommit.userFollowerCount}%20followers-brightgreen?logo=${encodeURIComponent(lastCommit.forgeShield)}&style=social`;
+-      img.src = proxyImageUrl(followerBadge, api, "sm");
+ 
+-      this.querySelectorAll(".lastcommit__commit__url").forEach((c) => {
+-        c.href = lastCommit.lastCommitURL;
+-      });
++      const followerBadgeURL = `https://img.shields.io/badge/%40${encodeURIComponent(lastCommit.username)}-${lastCommit.userFollowerCount}%20followers-brightgreen?logo=${encodeURIComponent(lastCommit.forgeShield)}&style=social`;
++      followerBadge.src = proxyImageUrl(followerBadgeURL, api, "sm");
+ 
+       const diff = Math.ceil(
+         (new Date() - new Date(lastCommit.lastCommitTime)) / 36e5,
+@@ -58,33 +71,10 @@         lastCommit.lastCommitRepoName.length > 24
+           ? `${lastCommit.lastCommitRepoName.substring(0, 19)} …`
+           : lastCommit.lastCommitRepoName;
+ 
+-      this.querySelectorAll(".lastcommit__skeleton").forEach((el) => {
+-        el.classList.remove(
+-          "pf-v6-u-display-inline-block",
+-          "pf-v6-u-display-flex-on-md",
+-        );
+-        el.classList.add("pf-v6-u-display-none");
+-      });
+-      this.querySelectorAll(".lastcommit__content").forEach((el) => {
+-        el.classList.remove("pf-v6-u-display-none");
+-        el.classList.add("pf-v6-u-display-inline");
+-      });
+-      this.querySelector(
+-        ".lastcommit__user__url.lastcommit__content",
+-      ).classList.remove("pf-v6-u-display-inline");
+-      this.querySelector(
+-        ".lastcommit__user__url.lastcommit__content",
+-      ).classList.add("pf-v6-u-display-flex");
++      await waitForImages([forgeIcon, followerBadge]);
+ 
+-      const actionsItems = this.querySelectorAll(
+-        ".pf-v6-c-code-block__actions-item",
+-      );
+-      actionsItems[0].classList.add("pf-v6-u-py-sm");
+-      actionsItems[1].classList.add("pf-v6-u-pb-sm", "pf-v6-u-pt-sm-on-lg");
+-
+-      this.querySelector(".pf-v6-c-code-block__header").classList.remove(
+-        "pf-v6-u-py-sm",
+-      );
++      this.querySelector(".lastcommit__loading").hidden = true;
++      this.querySelector(".lastcommit__loaded").hidden = false;
+     }
+   },
+ );
+diff --git a/assets/scss/main.scss b/assets/scss/main.scss
+index d3d1ebb5e25502d2617777a7932ba0688fc079ab..4a1c0742214c6126c062511473367ea58c57df9c 100644
+--- a/assets/scss/main.scss
++++ b/assets/scss/main.scss
+@@ -317,19 +317,15 @@   }
+ }
+ 
+ .pf-v6-x-commitwrapper {
++  z-index: 10;
++
+   @media screen and (min-width: 1146px) {
+     margin-bottom: 0 !important;
+   }
+ }
+ 
+-.lastcommit__user__url > #lastcommit__user__url__img {
+-  margin-bottom: -0.4rem;
+-}
+-
+-.pf-v6-c-code-block__actions--info {
+-  margin-left: 0;
+-  width: 100%;
+-  justify-content: space-between;
++.pf-v6-c-card--lastcommit {
++  padding: var(--pf-t--global--spacer--sm) var(--pf-t--global--spacer--md);
+ }
+ 
+ .pf-v6-x-u-transparent {
+@@ -343,7 +339,10 @@   }
+ }
+ 
+ .pf-v6-x-forge-icon {
+-  width: 90px;
++  width: 48px;
++  height: 48px;
++  flex-shrink: 0;
++  object-fit: contain;
+ 
+   @media (prefers-color-scheme: dark) {
+     filter: invert(1);
+@@ -351,14 +350,9 @@   }
+ }
+ 
+ .lastcommit__forge__icon__skeleton {
+-  width: 58px; // Rendered forge icon
+-  height: 58px;
+-}
+-
+-.lastcommit__commit__message__skeleton {
+-  display: block;
+-  width: 100%;
+-  height: 2em;
++  width: 48px;
++  height: 48px;
++  flex-shrink: 0;
+ }
+ 
+ .pf-v6-x-u-blur {
+@@ -451,10 +445,6 @@ .pf-v6-c-card__header-main--fluid {
+   width: 100%;
+ }
+ 
+-.pf-v6-x-commitwrapper {
+-  z-index: 10;
+-}
+-
+ .pf-v6-l-grid--max-width,
+ .pf-v6-c-page__main-section--max-width,
+ .pf-v6-x-c-footer--max-width,
+@@ -554,20 +544,118 @@ .pf-v6-x-u-nowrap {
+   white-space: nowrap;
+ }
+ 
+-.lastcommit {
++.lastcommit__state {
++  display: flex;
++  align-items: center;
++  gap: var(--pf-t--global--spacer--sm);
++  width: 100%;
++  min-width: 0;
++}
++
++.lastcommit__state[hidden] {
++  display: none;
++}
++
++.lastcommit__details {
++  display: flex;
+   flex: 1;
+-  width: calc(100%);
++  flex-direction: column;
++  justify-content: center;
++  gap: var(--pf-t--global--spacer--xs);
++  min-width: 0;
++}
++
++.lastcommit__meta {
++  display: flex;
++  flex-wrap: wrap;
++  align-items: center;
++  gap: var(--pf-t--global--spacer--sm);
++  row-gap: var(--pf-t--global--spacer--xs);
++  min-width: 0;
++}
+ 
+-  @media screen and (min-width: 768px) {
+-    width: calc(100% - 100px);
+-  }
++.lastcommit__label {
++  white-space: nowrap;
++}
+ 
+-  .pf-v6-c-code-block__actions-item {
+-    padding-left: 0 !important;
++.lastcommit__user__url {
++  display: inline-flex;
++  flex: 0 0 auto;
++  align-items: center;
++}
++
++.lastcommit__forge-link {
++  display: flex;
++  flex: 0 0 auto;
++  align-items: center;
++}
++
++#lastcommit__user__url__img {
++  display: block;
++  width: auto;
++  max-width: 100%;
++  height: var(--pf-t--global--font--size--xl);
++  margin: 0;
++}
++
++.lastcommit__repo__url {
++  display: inline-flex;
++  align-items: center;
++  gap: var(--pf-t--global--spacer--xs);
++  margin-left: auto;
++  min-width: 0;
++  max-width: 100%;
++  overflow: hidden;
++  white-space: nowrap;
++  text-overflow: ellipsis;
++}
++
++.lastcommit__repo__name {
++  min-width: 0;
++  overflow: hidden;
++  text-overflow: ellipsis;
++}
++
++.lastcommit__message {
++  margin: 0;
++  padding: 0;
++  overflow: hidden;
++  font-family: var(--pf-t--global--font--family--mono);
++  font-size: var(--pf-t--global--font--size--body--sm);
++  line-height: var(--pf-t--global--font--line-height--body);
++  white-space: nowrap;
++  text-overflow: ellipsis;
++}
++
++.lastcommit__commit__message {
++  font: inherit;
++}
++
++.lastcommit__loading__label {
++  width: 12rem;
++  max-width: 100%;
++}
++
++.lastcommit__loading__repo {
++  width: 14rem;
++  max-width: 100%;
++  margin-left: auto;
++}
++
++.lastcommit__loading__message {
++  width: 18rem;
++  max-width: 100%;
++}
++
++@media screen and (max-width: pf-v6-max-width-bp($pf-v6-global--breakpoint--md)) {
++  .lastcommit__forge-link,
++  .lastcommit__forge__icon__skeleton {
++    display: none;
+   }
+ 
+-  .pf-v6-c-code-block__content {
+-    padding: var(--pf-t--global--spacer--200);
++  .lastcommit__repo__url,
++  .lastcommit__loading__repo {
++    margin-left: 0;
+   }
+ }
+ 
+diff --git a/layouts/_partials/lastcommit.html b/layouts/_partials/lastcommit.html
+index cd88b5d176bae6d9da030758d8df80f293366df8..620ef3912fb32f6bb75bb7238ab8b7647ba7f602 100644
+--- a/layouts/_partials/lastcommit.html
++++ b/layouts/_partials/lastcommit.html
+@@ -3,72 +3,53 @@   id="{{ .ID }}"
+   api="{{ partial "api-base" . }}"
+   username="{{ .Username }}"
+   tangled-username="{{ .TangledUsername }}"
+-  class="pf-v6-c-card pf-v6-c-card--overlay pf-v6-c-card--lastcommit pf-v6-u-py-xs pf-v6-u-px-lg pf-v6-u-px-xs-on-md"
++  class="pf-v6-c-card pf-v6-c-card--overlay pf-v6-c-card--lastcommit"
+ >
+-  <div class="pf-v6-c-card__body pf-v6-u-p-0 pf-v6-u-display-flex">
+-    <a
+-      class="lastcommit__user__url lastcommit__content pf-v6-u-display-none pf-v6-x-u-hoverable pf-v6-x-u-hoverable--rotate"
+-      target="_blank"
+-    >
+-      <img
+-        class="lastcommit__forge__icon pf-v6-u-p-md pf-v6-x-forge-icon pf-v6-u-display-none pf-v6-u-display-flex-on-md pf-v6-u-px-md"
+-      />
+-    </a>
+-    <div
+-      class="lastcommit__skeleton lastcommit__forge__icon__skeleton pf-v6-c-skeleton pf-v6-u-m-md pf-v6-u-display-none pf-v6-u-display-flex-on-md pf-v6-u-align-self-center"
+-    >
+-      <span class="pf-v6-screen-reader">Loading forge icon</span>
++  <div class="pf-v6-c-card__body pf-v6-u-p-0">
++    <div class="lastcommit__loading lastcommit__state">
++      <div class="lastcommit__forge__icon__skeleton pf-v6-c-skeleton">
++        <span class="pf-v6-screen-reader">Loading forge icon</span>
++      </div>
++      <div class="lastcommit__details">
++        <div class="lastcommit__meta">
++          <div class="lastcommit__loading__label pf-v6-c-skeleton pf-m-text-sm">
++            <span class="pf-v6-screen-reader">Loading commit info</span>
++          </div>
++          <div class="lastcommit__loading__repo pf-v6-c-skeleton pf-m-text-sm">
++            <span class="pf-v6-screen-reader">Loading repository info</span>
++          </div>
++        </div>
++        <div class="lastcommit__loading__message pf-v6-c-skeleton pf-m-text-sm">
++          <span class="pf-v6-screen-reader">Loading commit message</span>
++        </div>
++      </div>
+     </div>
+ 
+-    <div class="lastcommit">
+-      <div
+-        class="pf-v6-c-code-block pf-v6-x-u-transparent pf-v6-x-u-borderless pf-v6-u-p-sm pf-v6-u-pl-xs"
++    <div class="lastcommit__loaded lastcommit__state" hidden>
++      <a
++        class="lastcommit__forge-link lastcommit__user__url pf-v6-x-u-hoverable pf-v6-x-u-hoverable--rotate"
++        target="_blank"
+       >
+-        <div class="pf-v6-c-code-block__header pf-v6-u-pl-0 pf-v6-u-py-sm">
+-          <div
+-            class="pf-v6-c-code-block__actions pf-v6-c-code-block__actions--info pf-v6-u-flex-direction-column pf-v6-u-flex-direction-row-on-lg"
++        <img class="lastcommit__forge__icon pf-v6-x-forge-icon" />
++      </a>
++      <div class="lastcommit__details">
++        <div class="lastcommit__meta">
++          <span class="lastcommit__label"
++            >Last <span class="lastcommit__forge__name"></span> commit by</span
+           >
+-            <div class="pf-v6-c-code-block__actions-item pf-v6-u-px-md">
+-              <span class="lastcommit__content pf-v6-u-display-none"
+-                >Last <span class="lastcommit__forge__name"></span> commit
+-                by</span
+-              >
+-              <div
+-                class="lastcommit__skeleton pf-v6-c-skeleton pf-m-text-sm pf-m-width-sm pf-v6-u-display-inline-block"
+-              >
+-                <span class="pf-v6-screen-reader">Loading commit info</span>
+-              </div>
+-              <a
+-                class="lastcommit__user__url lastcommit__content pf-v6-u-display-none pf-v6-u-ml-xs"
+-                target="_blank"
+-              >
+-                <img id="lastcommit__user__url__img" />
+-              </a>
+-            </div>
+-
+-            <div class="pf-v6-c-code-block__actions-item">
+-              <a
+-                class="lastcommit__repo__url lastcommit__content pf-v6-u-display-none"
+-                target="_blank"
+-              >
+-                <i class="fas fa-code-branch" aria-hidden="true"></i>
+-                <span class="lastcommit__repo__name"></span> (<span
+-                  class="lastcommit__commit__time"
+-                ></span
+-                >)
+-              </a>
+-              <div
+-                class="lastcommit__skeleton pf-v6-c-skeleton pf-m-text-sm pf-m-width-sm pf-v6-u-display-inline-block"
+-              >
+-                <span class="pf-v6-screen-reader">Loading repository info</span>
+-              </div>
+-            </div>
+-          </div>
++          <a class="lastcommit__user__url" target="_blank">
++            <img id="lastcommit__user__url__img" />
++          </a>
++          <a class="lastcommit__repo__url" target="_blank">
++            <i class="fas fa-code-branch" aria-hidden="true"></i>
++            <span class="lastcommit__repo__name"></span> (<span
++              class="lastcommit__commit__time"
++            ></span
++            >)
++          </a>
+         </div>
+-        <div class="pf-v6-u-pl-0 pf-v6-c-code-block__content">
+-          <pre
+-            class="pf-v6-c-code-block__pre pf-v6-x-u-nowrap pf-v6-x-u-overflow-x-auto"
+-          ><code class="pf-v6-c-code-block__code lastcommit__commit__message lastcommit__content pf-v6-u-display-none"></code><div class="lastcommit__skeleton lastcommit__commit__message__skeleton pf-v6-c-skeleton"><span class="pf-v6-screen-reader">Loading commit message</span></div></pre>
++        <div class="lastcommit__message">
++          <code class="lastcommit__commit__message"></code>
+         </div>
+       </div>
+     </div>
+
