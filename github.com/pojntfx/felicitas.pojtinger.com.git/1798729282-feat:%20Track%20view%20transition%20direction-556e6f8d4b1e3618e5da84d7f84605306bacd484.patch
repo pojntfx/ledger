@@ -1,0 +1,175 @@
+From 556e6f8d4b1e3618e5da84d7f84605306bacd484 Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Thu, 31 Dec 2026 16:01:22 +0100
+Subject: [PATCH] feat: Track view transition direction
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/assets/js/head.js b/assets/js/head.js
+index 9c781c72b5b86404e2c5daefbd8e39f22bee0940..73509235b2b5342ba90ec342827d985f70c32bc3 100644
+--- a/assets/js/head.js
++++ b/assets/js/head.js
+@@ -1,3 +1,5 @@
++import "./view-transitions.js";
++
+ const applyTheme = () => {
+   document.documentElement.classList.toggle(
+     "pf-v6-theme-dark",
+diff --git a/assets/js/view-transitions.js b/assets/js/view-transitions.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..3885e26ca8513c240d1d86ef22a857c070c93c4c
+--- /dev/null
++++ b/assets/js/view-transitions.js
+@@ -0,0 +1,121 @@
++const storageKey = "view-transition";
++const html = document.documentElement;
++const { pageKind, languages } = html.dataset;
++const supportedLanguages = languages.split(",");
++const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
++
++const stripHash = (url) => {
++  const parsed = new URL(url, location.href);
++  parsed.hash = "";
++  return parsed.href;
++};
++
++const isSameUrl = (a, b) => stripHash(a) === stripHash(b);
++
++const getRouteSegments = (url) => {
++  const segments = new URL(url).pathname.split("/").filter(Boolean);
++  if (supportedLanguages.includes(segments[0])) {
++    segments.shift();
++  }
++  return segments;
++};
++
++const getRouteKind = (url) => {
++  const segments = getRouteSegments(url);
++  if (segments.length === 0) {
++    return "home";
++  }
++  if (segments[0] === "articles") {
++    return segments.length === 1 ? "articles" : "article";
++  }
++  return "section";
++};
++
++const remember = (value) => {
++  try {
++    sessionStorage.setItem(storageKey, JSON.stringify(value));
++  } catch {}
++};
++
++const forget = () => {
++  try {
++    sessionStorage.removeItem(storageKey);
++  } catch {}
++};
++
++const recall = () => {
++  try {
++    const value = sessionStorage.getItem(storageKey);
++    sessionStorage.removeItem(storageKey);
++    return value ? JSON.parse(value) : null;
++  } catch {
++    return null;
++  }
++};
++
++const syncReducedMotion = () => {
++  if (reducedMotion.matches) {
++    forget();
++  }
++};
++
++reducedMotion.addEventListener("change", syncReducedMotion);
++syncReducedMotion();
++
++const handlePageSwap = (event) => {
++  const transition = event.viewTransition;
++  if (!transition || reducedMotion.matches) {
++    forget();
++    return;
++  }
++
++  const targetUrl = event.activation?.entry?.url;
++  if (!targetUrl || new URL(targetUrl).origin !== location.origin) {
++    forget();
++    return;
++  }
++
++  const targetKind = getRouteKind(targetUrl);
++  const direction =
++    (pageKind === "home") !== (targetKind === "home")
++      ? pageKind === "home"
++        ? "expand"
++        : "collapse"
++      : null;
++
++  if (direction) {
++    transition.types?.add(direction);
++  }
++
++  remember({
++    from: location.href,
++    to: targetUrl,
++    direction,
++  });
++};
++
++const handlePageReveal = (event) => {
++  const transition = event.viewTransition;
++  const stored = recall();
++
++  if (
++    !transition ||
++    reducedMotion.matches ||
++    !stored ||
++    !isSameUrl(stored.to, location.href)
++  ) {
++    return;
++  }
++
++  const activation = window.navigation?.activation;
++  if (activation?.from && !isSameUrl(activation.from.url, stored.from)) {
++    return;
++  }
++
++  if (stored.direction) {
++    transition.types?.add(stored.direction);
++  }
++};
++
++window.addEventListener("pageswap", handlePageSwap);
++window.addEventListener("pagereveal", handlePageReveal);
+diff --git a/layouts/baseof.html b/layouts/baseof.html
+index ec0fba9b695bc2550c524452e0289acaf20239db..db99b83dbaeaf8e29599255af6f610b95e180b87 100644
+--- a/layouts/baseof.html
++++ b/layouts/baseof.html
+@@ -1,5 +1,17 @@
+ {{- $defaultLanguage := "" -}}
+ {{- $languages := slice -}}
++{{- $pageKind := "page" -}}
++{{- if .IsHome -}}
++  {{- $pageKind = "home" -}}
++{{- else if eq .Kind "section" -}}
++  {{- if eq .Section "articles" -}}
++    {{- $pageKind = "articles" -}}
++  {{- end -}}
++{{- else if eq .Kind "page" -}}
++  {{- if eq .Section "articles" -}}
++    {{- $pageKind = "article" -}}
++  {{- end -}}
++{{- end -}}
+ {{- range hugo.Sites -}}
+   {{- $languages = $languages | append .Language.Name -}}
+   {{- if .Language.IsDefault -}}
+@@ -12,6 +24,7 @@   lang="{{ .Language.Locale }}"
+   data-language="{{ .Language.Name }}"
+   data-default-language="{{ $defaultLanguage }}"
+   data-languages="{{ delimit $languages "," }}"
++  data-page-kind="{{ $pageKind }}"
+ >
+   <head>
+     <meta charset="UTF-8" />
+
