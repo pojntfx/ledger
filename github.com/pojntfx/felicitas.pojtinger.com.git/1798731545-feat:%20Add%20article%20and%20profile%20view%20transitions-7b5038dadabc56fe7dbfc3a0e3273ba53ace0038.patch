@@ -1,0 +1,598 @@
+From 7b5038dadabc56fe7dbfc3a0e3273ba53ace0038 Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Thu, 31 Dec 2026 16:39:05 +0100
+Subject: [PATCH] feat: Add article and profile view transitions
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/assets/js/view-transitions.js b/assets/js/view-transitions.js
+index 3885e26ca8513c240d1d86ef22a857c070c93c4c..414fdeb5041bc7aaceabd72b46ab361fddd0b401 100644
+--- a/assets/js/view-transitions.js
++++ b/assets/js/view-transitions.js
+@@ -1,121 +1,119 @@
+-const storageKey = "view-transition";
+-const html = document.documentElement;
+-const { pageKind, languages } = html.dataset;
+-const supportedLanguages = languages.split(",");
+ const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
++const pageKind = document.documentElement.dataset.pageKind;
++const languages = document.documentElement.dataset.languages.split(",");
++const homePatterns = [
++  new URLPattern({ pathname: "/" }),
++  ...languages.map(
++    (language) => new URLPattern({ pathname: `/${language}/` }),
++  ),
++];
++const named = new Set();
+ 
+-const stripHash = (url) => {
+-  const parsed = new URL(url, location.href);
+-  parsed.hash = "";
+-  return parsed.href;
++const findCard = (url) => {
++  const { pathname } = new URL(url, location.href);
++  return [...document.querySelectorAll("a[data-vt-card]")].find(
++    (card) => new URL(card.href).pathname === pathname,
++  );
+ };
+ 
+-const isSameUrl = (a, b) => stripHash(a) === stripHash(b);
+-
+-const getRouteSegments = (url) => {
+-  const segments = new URL(url).pathname.split("/").filter(Boolean);
+-  if (supportedLanguages.includes(segments[0])) {
+-    segments.shift();
++const name = (element, value) => {
++  if (!element?.checkVisibility?.()) {
++    return;
+   }
+-  return segments;
++
++  element.style.viewTransitionName = value;
++  named.add(element);
+ };
+ 
+-const getRouteKind = (url) => {
+-  const segments = getRouteSegments(url);
+-  if (segments.length === 0) {
+-    return "home";
+-  }
+-  if (segments[0] === "articles") {
+-    return segments.length === 1 ? "articles" : "article";
+-  }
+-  return "section";
++const nameArticle = () => {
++  name(document.querySelector("[data-vt-article-image]"), "article-image");
++  name(document.querySelector("[data-vt-article-title]"), "article-title");
+ };
+ 
+-const remember = (value) => {
+-  try {
+-    sessionStorage.setItem(storageKey, JSON.stringify(value));
+-  } catch {}
++const nameCard = (card) => {
++  name(card.querySelector("[data-vt-card-image]"), "article-image");
++  name(card.querySelector("[data-vt-card-title]"), "article-title");
+ };
+ 
+-const forget = () => {
+-  try {
+-    sessionStorage.removeItem(storageKey);
+-  } catch {}
++const nameProfile = () => {
++  name(
++    document.querySelector(
++      pageKind === "home"
++        ? "[data-vt-home-profile]"
++        : "[data-vt-header-profile]",
++    ),
++    "profile-picture",
++  );
+ };
+ 
+-const recall = () => {
+-  try {
+-    const value = sessionStorage.getItem(storageKey);
+-    sessionStorage.removeItem(storageKey);
+-    return value ? JSON.parse(value) : null;
+-  } catch {
+-    return null;
++const clearNames = () => {
++  for (const element of named) {
++    element.style.removeProperty("view-transition-name");
+   }
++  named.clear();
+ };
+ 
++const isHome = (url) => homePatterns.some((pattern) => pattern.test(url));
++
+ const syncReducedMotion = () => {
+   if (reducedMotion.matches) {
+-    forget();
++    clearNames();
+   }
+ };
+ 
+ reducedMotion.addEventListener("change", syncReducedMotion);
+ syncReducedMotion();
+ 
+-const handlePageSwap = (event) => {
++window.addEventListener("pageswap", (event) => {
+   const transition = event.viewTransition;
+   if (!transition || reducedMotion.matches) {
+-    forget();
+     return;
+   }
++
++  clearNames();
+ 
+   const targetUrl = event.activation?.entry?.url;
+   if (!targetUrl || new URL(targetUrl).origin !== location.origin) {
+-    forget();
+     return;
+   }
+ 
+-  const targetKind = getRouteKind(targetUrl);
+-  const direction =
+-    (pageKind === "home") !== (targetKind === "home")
+-      ? pageKind === "home"
+-        ? "expand"
+-        : "collapse"
+-      : null;
++  if (pageKind === "home" || isHome(targetUrl)) {
++    nameProfile();
++  }
+ 
+-  if (direction) {
+-    transition.types?.add(direction);
++  const card = findCard(targetUrl);
++  if (card) {
++    nameCard(card);
++    return;
+   }
+ 
+-  remember({
+-    from: location.href,
+-    to: targetUrl,
+-    direction,
+-  });
+-};
++  nameArticle();
++});
+ 
+-const handlePageReveal = (event) => {
++window.addEventListener("pagereveal", (event) => {
+   const transition = event.viewTransition;
+-  const stored = recall();
+-
+-  if (
+-    !transition ||
+-    reducedMotion.matches ||
+-    !stored ||
+-    !isSameUrl(stored.to, location.href)
+-  ) {
++  if (!transition || reducedMotion.matches) {
+     return;
+   }
+ 
+-  const activation = window.navigation?.activation;
+-  if (activation?.from && !isSameUrl(activation.from.url, stored.from)) {
+-    return;
++  clearNames();
++
++  const fromUrl = window.navigation?.activation?.from?.url;
++  if (pageKind === "home" || (fromUrl && isHome(fromUrl))) {
++    nameProfile();
+   }
+ 
+-  if (stored.direction) {
+-    transition.types?.add(stored.direction);
++  const article = document.querySelector(
++    "[data-vt-article-image], [data-vt-article-title]",
++  );
++  if (article) {
++    nameArticle();
++  } else {
++    const card = fromUrl ? findCard(fromUrl) : null;
++    if (card) {
++      nameCard(card);
++    }
+   }
+-};
+ 
+-window.addEventListener("pageswap", handlePageSwap);
+-window.addEventListener("pagereveal", handlePageReveal);
++  transition.finished.then(clearNames, clearNames);
++});
+diff --git a/assets/scss/main.scss b/assets/scss/main.scss
+index fa80a60e81caec3c10792fbecac71329380e811f..05f36299fb1677c25ac57df9c00f2d7d2c3a61d0 100644
+--- a/assets/scss/main.scss
++++ b/assets/scss/main.scss
+@@ -1879,10 +1879,32 @@   @view-transition {
+     navigation: auto;
+   }
+ 
++  [data-vt-card-image],
++  [data-vt-card-title],
++  [data-vt-article-image],
++  [data-vt-article-title] {
++    view-transition-class: article;
++  }
++
++  [data-vt-home-profile],
++  [data-vt-header-profile] {
++    view-transition-class: profile;
++  }
++
++  html[data-freestanding="true"]::view-transition-group(article-image),
++  html[data-freestanding="true"]::view-transition-group(article-title) {
++    display: none;
++  }
++
+   html:active-view-transition {
+     background-color: transparent !important;
+   }
+ 
++  html:active-view-transition .pf-v6-c-avatar--main__skeleton,
++  html:active-view-transition .pf-v6-x-c-avatar__figcaption {
++    visibility: hidden;
++  }
++
+   ::view-transition-old(root) {
+     animation: none;
+     display: none;
+@@ -1890,18 +1912,14 @@     mix-blend-mode: normal;
+   }
+ 
+   ::view-transition-new(root) {
+-    animation: site-root-fade 0.4s cubic-bezier(0.65, 0, 0.35, 1) both;
++    animation: none;
+     mix-blend-mode: normal;
+     opacity: 1;
+   }
+ 
+-  @keyframes site-root-fade {
+-    from {
+-      opacity: 0;
+-    }
+-
+-    to {
+-      opacity: 1;
+-    }
++  ::view-transition-group(*.article),
++  ::view-transition-group(*.profile) {
++    animation-duration: 0.45s;
++    animation-timing-function: cubic-bezier(0.65, 0, 0.35, 1);
+   }
+ }
+diff --git a/content/imprint.de.md b/content/imprint.de.md
+index e8da1b9315702f53fd64a0f14d070f8a83fee01d..7bfc02c3e2cca010e2d72a5ad39778408e4764e5 100644
+--- a/content/imprint.de.md
++++ b/content/imprint.de.md
+@@ -2,6 +2,7 @@ ---
+ title: Impressum
+ translationKey: legal-imprint
+ updated: 2026-12-22T00:00:00+01:00
++freestanding: true
+ ---
+ 
+ ## Angaben gemäß § 5 DDG
+diff --git a/content/imprint.fr.md b/content/imprint.fr.md
+index a7dcd9bc54fd864c6d5f73f06e8fbae67ab584b6..3c18f94da1c37b270ed9ad7e6de840e7c5dfd101 100644
+--- a/content/imprint.fr.md
++++ b/content/imprint.fr.md
+@@ -2,6 +2,7 @@ ---
+ title: Mentions légales
+ translationKey: legal-imprint
+ updated: 2026-12-22T00:00:00+01:00
++freestanding: true
+ ---
+ 
+ ## Informations conformément au § 5 DDG
+diff --git a/content/imprint.md b/content/imprint.md
+index daad7000ccd5a1c55cf5bd2ec7fc822bba25183d..bff3a980ca13fd425b66b4a8d7a228337b3df969 100644
+--- a/content/imprint.md
++++ b/content/imprint.md
+@@ -2,6 +2,7 @@ ---
+ title: Imprint
+ translationKey: legal-imprint
+ updated: 2026-12-22T00:00:00+01:00
++freestanding: true
+ ---
+ 
+ ## Information According to § 5 DDG
+diff --git a/content/privacy/cloud.pojtinger.com.de.md b/content/privacy/cloud.pojtinger.com.de.md
+index c5a0a57564c5ca2d3a0540cb68238452b7d73a0d..8fb6eddf6e2ea457e5a3164723d7c75d92997807 100644
+--- a/content/privacy/cloud.pojtinger.com.de.md
++++ b/content/privacy/cloud.pojtinger.com.de.md
+@@ -2,6 +2,7 @@ ---
+ title: Datenschutzerklärung
+ translationKey: legal-privacy-cloud
+ updated: 2026-12-21T00:00:00+01:00
++freestanding: true
+ ---
+ 
+ ## 1. Allgemeine Informationen
+diff --git a/content/privacy/cloud.pojtinger.com.fr.md b/content/privacy/cloud.pojtinger.com.fr.md
+index 98aeb7df111282fe321098d5b7b57e8b327a17db..4375229c9c986df9d9b9ced8d1e1e9f38c60deac 100644
+--- a/content/privacy/cloud.pojtinger.com.fr.md
++++ b/content/privacy/cloud.pojtinger.com.fr.md
+@@ -2,6 +2,7 @@ ---
+ title: Politique de confidentialité
+ translationKey: legal-privacy-cloud
+ updated: 2026-12-21T00:00:00+01:00
++freestanding: true
+ ---
+ 
+ ## 1. Informations générales
+diff --git a/content/privacy/cloud.pojtinger.com.md b/content/privacy/cloud.pojtinger.com.md
+index 0dc567511e5b8a81e347a46faddc970a2ec9df37..b08a71f11ce5cecee5f344a64fad23444b258a55 100644
+--- a/content/privacy/cloud.pojtinger.com.md
++++ b/content/privacy/cloud.pojtinger.com.md
+@@ -2,6 +2,7 @@ ---
+ title: Privacy Policy
+ translationKey: legal-privacy-cloud
+ updated: 2026-12-21T00:00:00+01:00
++freestanding: true
+ ---
+ 
+ ## 1. General Information
+diff --git a/content/privacy/felicitas.pojtinger.com.de.md b/content/privacy/felicitas.pojtinger.com.de.md
+index 1b66bbcd43347f3ce7c237cfae6869027e95fa3b..5e23f760a2624ff28a0ae3643fc30a9bdaf05e02 100644
+--- a/content/privacy/felicitas.pojtinger.com.de.md
++++ b/content/privacy/felicitas.pojtinger.com.de.md
+@@ -2,6 +2,7 @@ ---
+ title: Datenschutzerklärung
+ translationKey: legal-privacy-felicitas
+ updated: 2026-12-21T00:00:00+01:00
++freestanding: true
+ ---
+ 
+ ## 1. Allgemeine Informationen
+diff --git a/content/privacy/felicitas.pojtinger.com.fr.md b/content/privacy/felicitas.pojtinger.com.fr.md
+index 0469bfce370d89f3600135b3470ac9bb24cf3675..b992cadf21ae104edb2774dd0bda2332a2fdbc4e 100644
+--- a/content/privacy/felicitas.pojtinger.com.fr.md
++++ b/content/privacy/felicitas.pojtinger.com.fr.md
+@@ -2,6 +2,7 @@ ---
+ title: Politique de confidentialité
+ translationKey: legal-privacy-felicitas
+ updated: 2026-12-21T00:00:00+01:00
++freestanding: true
+ ---
+ 
+ ## 1. Informations générales
+diff --git a/content/privacy/felicitas.pojtinger.com.md b/content/privacy/felicitas.pojtinger.com.md
+index 81007a2f8b51608be73a6849dd3c3ca35d792458..e10409941123a901abdb34834351e2d83453d054 100644
+--- a/content/privacy/felicitas.pojtinger.com.md
++++ b/content/privacy/felicitas.pojtinger.com.md
+@@ -2,6 +2,7 @@ ---
+ title: Privacy Policy
+ translationKey: legal-privacy-felicitas
+ updated: 2026-12-21T00:00:00+01:00
++freestanding: true
+ ---
+ 
+ ## 1. General Information
+diff --git a/content/tos/cloud.pojtinger.com.de.md b/content/tos/cloud.pojtinger.com.de.md
+index 04fdaf7b658e96549398a33b8e2360b64e571eec..913241e73b352b6775254937ce564c38a4f5f6ea 100644
+--- a/content/tos/cloud.pojtinger.com.de.md
++++ b/content/tos/cloud.pojtinger.com.de.md
+@@ -2,6 +2,7 @@ ---
+ title: Nutzungsbedingungen
+ translationKey: legal-tos-cloud
+ updated: 2026-12-22T00:00:00+01:00
++freestanding: true
+ ---
+ 
+ ## 1. Allgemeine Informationen
+diff --git a/content/tos/cloud.pojtinger.com.fr.md b/content/tos/cloud.pojtinger.com.fr.md
+index 07cb939fc95fc5d46f9fb09ba4799abc6fc85822..61841fb508562c536f2142b1397145ebd3c19a06 100644
+--- a/content/tos/cloud.pojtinger.com.fr.md
++++ b/content/tos/cloud.pojtinger.com.fr.md
+@@ -2,6 +2,7 @@ ---
+ title: Conditions d'utilisation
+ translationKey: legal-tos-cloud
+ updated: 2026-12-22T00:00:00+01:00
++freestanding: true
+ ---
+ 
+ ## 1. Informations générales
+diff --git a/content/tos/cloud.pojtinger.com.md b/content/tos/cloud.pojtinger.com.md
+index 4b8b0c7b8d2a68d9724eb99b6e16383cc95de9a2..e85ebea7670c0a7a92f73b8ae86ff00332782783 100644
+--- a/content/tos/cloud.pojtinger.com.md
++++ b/content/tos/cloud.pojtinger.com.md
+@@ -2,6 +2,7 @@ ---
+ title: Terms of Service
+ translationKey: legal-tos-cloud
+ updated: 2026-12-22T00:00:00+01:00
++freestanding: true
+ ---
+ 
+ ## 1. General Information
+diff --git a/content/tos/felicitas.pojtinger.com.de.md b/content/tos/felicitas.pojtinger.com.de.md
+index 207d95f9d01c4bd874ab6cf2532b98269789f620..1c2ee802f9d76da5d3bae2d816ea78b3f8d79aaa 100644
+--- a/content/tos/felicitas.pojtinger.com.de.md
++++ b/content/tos/felicitas.pojtinger.com.de.md
+@@ -2,6 +2,7 @@ ---
+ title: Nutzungsbedingungen
+ translationKey: legal-tos-felicitas
+ updated: 2026-12-22T00:00:00+01:00
++freestanding: true
+ ---
+ 
+ ## 1. Allgemeine Informationen
+diff --git a/content/tos/felicitas.pojtinger.com.fr.md b/content/tos/felicitas.pojtinger.com.fr.md
+index d4e7732e7e87fa4e30379d499246f81b82d565d0..f324a3fd581975ab81ec5cc52e85d018c6d360f4 100644
+--- a/content/tos/felicitas.pojtinger.com.fr.md
++++ b/content/tos/felicitas.pojtinger.com.fr.md
+@@ -2,6 +2,7 @@ ---
+ title: Conditions d'utilisation
+ translationKey: legal-tos-felicitas
+ updated: 2026-12-22T00:00:00+01:00
++freestanding: true
+ ---
+ 
+ ## 1. Informations générales
+diff --git a/content/tos/felicitas.pojtinger.com.md b/content/tos/felicitas.pojtinger.com.md
+index 886eeb001f8929785ac13be3c3f49f6843093f63..3a922fcf712e84f709abeaff38d450e7ccefcf34 100644
+--- a/content/tos/felicitas.pojtinger.com.md
++++ b/content/tos/felicitas.pojtinger.com.md
+@@ -2,6 +2,7 @@ ---
+ title: Terms of Service
+ translationKey: legal-tos-felicitas
+ updated: 2026-12-22T00:00:00+01:00
++freestanding: true
+ ---
+ 
+ ## 1. General Information
+diff --git a/layouts/_partials/recent-article-card.html b/layouts/_partials/recent-article-card.html
+index 94fb395c840c11e44593d2e924c4d0148dcab528..c32b33af51ee84f860a1913c5f1dc75edc4e05dd 100644
+--- a/layouts/_partials/recent-article-card.html
++++ b/layouts/_partials/recent-article-card.html
+@@ -1,5 +1,9 @@
+ <li>
+-  <a href="{{ .Permalink }}" class="pf-v6-u-color-100 pf-v6-x-m-no-decoration">
++  <a
++    href="{{ .Permalink }}"
++    class="pf-v6-u-color-100 pf-v6-x-m-no-decoration"
++    data-vt-card
++  >
+     <div class="pf-v6-c-card pf-m-compact pf-m-clickable">
+       <div class="pf-v6-c-card__header pf-v6-u-p-0">
+         <div class="pf-v6-c-card__header-main pf-v6-c-card__header-main--fluid">
+@@ -7,11 +11,12 @@           <img
+             src="{{ ((index .Resources 0).Resize `500x`).Permalink }}"
+             alt="{{ .Params.HeaderAlt }}"
+             class="pf-v6-c-card__header-main__img"
++            data-vt-card-image
+           />
+         </div>
+       </div>
+       <div class="pf-v6-c-card__title pf-v6-u-pt-md pf-v6-u-pb-sm">
+-        <h3 class="pf-v6-c-card__title-text">
++        <h3 class="pf-v6-c-card__title-text" data-vt-card-title>
+           {{ .Title }}
+         </h3>
+       </div>
+diff --git a/layouts/_partials/section-home.html b/layouts/_partials/section-home.html
+index c6a84047806ddee85ce9a78021625fdc58d06673..59fc998fbc92cbfa1f1f8380c3f96ffa6d5e6228 100644
+--- a/layouts/_partials/section-home.html
++++ b/layouts/_partials/section-home.html
+@@ -29,6 +29,7 @@       <img
+         src="{{ partial "api-base" . }}/image?url={{ hugo.Data.person.img | urlquery }}&amp;size=md"
+         alt="Profile picture of {{ hugo.Data.person.name }}"
+         class="pf-v6-c-avatar pf-m-xl pf-v6-c-avatar--main"
++        data-vt-home-profile
+       />
+     </div>
+ 
+diff --git a/layouts/articles/single.html b/layouts/articles/single.html
+index d4bba3663c79abdf69189c77c8e3c280827d89ae..d6e14671e0cfd39f09ea2784ffb0d8a83f5e303b 100644
+--- a/layouts/articles/single.html
++++ b/layouts/articles/single.html
+@@ -28,6 +28,7 @@                 <img
+                   src="{{ $header.Permalink }}"
+                   alt="{{ .Params.HeaderAlt }}"
+                   class="pf-v6-u-w-100 pf-v6-x-c-article__header"
++                  data-vt-article-image
+                   style="aspect-ratio: {{ $header.Width }} / {{ div (mul $header.Height 2) 3 }};"
+                 />
+               </div>
+@@ -35,6 +36,7 @@             </div>
+             <div class="pf-v6-c-card__title">
+               <h1
+                 class="pf-v6-c-title pf-m-h1 pf-v6-u-pb-sm"
++                data-vt-article-title
+               >
+                 {{ .Title }}
+               </h1>
+@@ -139,12 +141,16 @@                     <div class="pf-v6-l-gallery__item">
+                       <a
+                         href="{{ .Permalink }}"
+                         class="pf-v6-u-color-100 pf-v6-x-m-no-decoration"
++                        data-vt-card
+                       >
+                         <div
+                           class="pf-v6-c-card pf-m-compact pf-m-clickable pf-v6-u-h-100"
+                         >
+                           <div class="pf-v6-c-card__title">
+-                            <h3 class="pf-v6-c-card__title-text">
++                            <h3
++                              class="pf-v6-c-card__title-text"
++                              data-vt-card-title
++                            >
+                               {{ .Title }}
+                             </h3>
+                           </div>
+diff --git a/layouts/baseof.html b/layouts/baseof.html
+index db99b83dbaeaf8e29599255af6f610b95e180b87..9b408130a90ac867e9f251b5f9c3c1471f4d5268 100644
+--- a/layouts/baseof.html
++++ b/layouts/baseof.html
+@@ -12,6 +12,10 @@   {{- if eq .Section "articles" -}}
+     {{- $pageKind = "article" -}}
+   {{- end -}}
+ {{- end -}}
++{{- $freestanding := .Params.freestanding -}}
++{{- if eq .Kind "section" -}}
++  {{- $freestanding = gt (len (where .Pages "Params.freestanding" true)) 0 -}}
++{{- end -}}
+ {{- range hugo.Sites -}}
+   {{- $languages = $languages | append .Language.Name -}}
+   {{- if .Language.IsDefault -}}
+@@ -25,6 +29,7 @@   data-language="{{ .Language.Name }}"
+   data-default-language="{{ $defaultLanguage }}"
+   data-languages="{{ delimit $languages "," }}"
+   data-page-kind="{{ $pageKind }}"
++  data-freestanding="{{ $freestanding }}"
+ >
+   <head>
+     <meta charset="UTF-8" />
+@@ -301,6 +306,7 @@               <img
+                 src="{{ partial "api-base" . }}/image?url={{ hugo.Data.person.img | urlquery }}&amp;size=sm"
+                 alt=""
+                 class="pf-v6-c-avatar pf-v6-c-avatar--navbar pf-v6-x-c-avatar--profile"
++                data-vt-header-profile
+               />
+               <div>
+                 <span
+diff --git a/layouts/section.html b/layouts/section.html
+index 36b3a5f9ee4c16deea1d37c8fdb9ac598d53ec53..b9a3952b975f1c83368ebc2c3c46a8260de6794b 100644
+--- a/layouts/section.html
++++ b/layouts/section.html
+@@ -1,8 +1,9 @@
+ {{ define "main" }}
++  {{ $isArticleSection := eq .Section "articles" }}
+   <main
+     class="pf-v6-c-page__main pf-v6-c-page__main--with-overlay {{ if hugo.Data.effects.grid }}
+       pf-v6-c-page__main--with-overlay--grid
+-    {{ end }} pf-v6-x-u-blur  {{ if or hugo.Data.effects.fireworks hugo.Data.effects.snowfall hugo.Data.effects.rainfall hugo.Data.effects.sunrays }}
++    {{ end }} pf-v6-x-u-blur {{ if or hugo.Data.effects.fireworks hugo.Data.effects.snowfall hugo.Data.effects.rainfall hugo.Data.effects.sunrays }}
+       pf-v6-c-page__main--with-effects{{ if not hugo.Data.effects.blur }}
+         pf-v6-c-page__main--with-effects--without-blur
+       {{ end }}
+@@ -24,6 +25,7 @@             <div class="pf-v6-l-gallery__item">
+               <a
+                 href="{{ .Permalink }}"
+                 class="pf-v6-u-color-100 pf-v6-x-m-no-decoration"
++                {{ if $isArticleSection }}data-vt-card{{ end }}
+               >
+                 <div
+                   class="pf-v6-c-card pf-m-compact pf-m-clickable pf-v6-u-h-100"
+@@ -36,11 +38,15 @@                       <img
+                         src="{{ ((index .Resources 0).Resize `500x`).Permalink }}"
+                         alt="{{ .Params.HeaderAlt }}"
+                         class="pf-v6-c-card__header-main__img"
++                        {{ if $isArticleSection }}data-vt-card-image{{ end }}
+                       />
+                     </div>
+                   </div>
+                   <div class="pf-v6-c-card__title pf-v6-u-pt-md pf-v6-u-pb-sm">
+-                    <h2 class="pf-v6-c-card__title-text">
++                    <h2
++                      class="pf-v6-c-card__title-text"
++                      {{ if $isArticleSection }}data-vt-card-title{{ end }}
++                    >
+                       {{ .Title }}
+                     </h2>
+                   </div>
+
