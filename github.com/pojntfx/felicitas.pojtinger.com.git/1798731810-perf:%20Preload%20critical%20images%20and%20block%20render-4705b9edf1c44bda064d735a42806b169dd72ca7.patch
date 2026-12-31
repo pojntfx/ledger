@@ -1,0 +1,136 @@
+From 4705b9edf1c44bda064d735a42806b169dd72ca7 Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Thu, 31 Dec 2026 16:43:30 +0100
+Subject: [PATCH] perf: Preload critical images and block render
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/layouts/_partials/section-home.html b/layouts/_partials/section-home.html
+index 59fc998fbc92cbfa1f1f8380c3f96ffa6d5e6228..d3ff5526d43586bcddb5c4972808bf6fc174a800 100644
+--- a/layouts/_partials/section-home.html
++++ b/layouts/_partials/section-home.html
+@@ -70,7 +70,7 @@   </section>
+ {{ end }}
+ 
+ 
+-<sidebar-preview>
++<sidebar-preview id="home-content">
+ <div class="pf-v6-l-grid pf-m-gutter pf-v6-l-grid--max-width">
+   <div class="pf-v6-l-grid__item pf-m-12-col pf-m-7-col-on-lg">
+     <section id="articles">
+diff --git a/layouts/articles/single.html b/layouts/articles/single.html
+index d6e14671e0cfd39f09ea2784ffb0d8a83f5e303b..ac8045651eb9f67d620f60ef82d7ced91749aa52 100644
+--- a/layouts/articles/single.html
++++ b/layouts/articles/single.html
+@@ -35,6 +35,7 @@               </div>
+             </div>
+             <div class="pf-v6-c-card__title">
+               <h1
++                id="article-title"
+                 class="pf-v6-c-title pf-m-h1 pf-v6-u-pb-sm"
+                 data-vt-article-title
+               >
+diff --git a/layouts/baseof.html b/layouts/baseof.html
+index 2254690c96d82f0708b82117897a1207ec3b0a7d..3eea9298fd1dd40c1066950c2c6de63a99c2742d 100644
+--- a/layouts/baseof.html
++++ b/layouts/baseof.html
+@@ -69,6 +69,50 @@         {{ end }}
+       {{ end }}
+     {{ end }}
+ 
++    {{ if eq $pageKind "home" }}
++      <link
++        rel="preload"
++        as="image"
++        href="{{ partial "api-base" . }}/image?url={{ hugo.Data.person.img | urlquery }}&amp;size=md"
++      />
++    {{ else }}
++      <link
++        rel="preload"
++        as="image"
++        href="{{ partial "api-base" . }}/image?url={{ hugo.Data.person.img | urlquery }}&amp;size=sm"
++      />
++    {{ end }}
++
++    {{ if eq $pageKind "article" }}
++      {{ $header := (index .Resources 0).Resize "1024x" }}
++      <link
++        rel="preload"
++        as="image"
++        href="{{ $header.Permalink }}"
++        fetchpriority="high"
++      />
++      <link
++        rel="expect"
++        href="#article-title"
++        blocking="render"
++        media="(prefers-reduced-motion: no-preference)"
++      />
++    {{ else if eq $pageKind "home" }}
++      <link
++        rel="expect"
++        href="#home-content"
++        blocking="render"
++        media="(prefers-reduced-motion: no-preference)"
++      />
++    {{ else }}
++      <link
++        rel="expect"
++        href="#page-content"
++        blocking="render"
++        media="(prefers-reduced-motion: no-preference)"
++      />
++    {{ end }}
++
+     {{ $icon := resources.Get "img/icon.png" }}
+     {{ $icon := $icon.Process "webp" }}
+     <link rel="icon" href="{{ $icon.RelPermalink }}" />
+@@ -158,13 +202,14 @@         "sourceMap" (cond hugo.IsDevelopment "linked" "none")
+       }}
+       {{ with . | js.Build $opts }}
+         {{ if hugo.IsDevelopment }}
+-          <script src="{{ .RelPermalink }}"></script>
++          <script src="{{ .RelPermalink }}" blocking="render"></script>
+         {{ else }}
+           {{ with . | fingerprint }}
+             <script
+               src="{{ .RelPermalink }}"
+               integrity="{{ .Data.Integrity }}"
+               crossorigin="anonymous"
++              blocking="render"
+             ></script>
+           {{ end }}
+         {{ end }}
+diff --git a/layouts/section.html b/layouts/section.html
+index b9a3952b975f1c83368ebc2c3c46a8260de6794b..1a3c2da12d57893bad0a46a4509955c27a7cdd46 100644
+--- a/layouts/section.html
++++ b/layouts/section.html
+@@ -16,6 +16,7 @@     {{ .Content }}
+ 
+ 
+     <section
++      id="page-content"
+       class="pf-v6-c-page__main-section pf-m-fill pf-v6-x-u-transparent pf-v6-x-u-borderless pf-v6-c-page__main-section--max-width pf-v6-u-px-md pf-v6-u-px-0-on-xl pf-v6-u-pt-0 pf-v6-u-pb-md"
+     >
+       <div class="pf-v6-c-page__main">
+diff --git a/layouts/single.html b/layouts/single.html
+index adb9fcdab2dffd2bbdd149d41ea1014d175a4417..4a59d9e260bd91556c17f86c0af9bebd4a4813b1 100644
+--- a/layouts/single.html
++++ b/layouts/single.html
+@@ -12,10 +12,13 @@     id="main"
+   >
+     {{ partial "fallback-notice.html" . }}
+     <section
++      id="page-content"
+       class="pf-v6-c-page__main-section pf-m-fill pf-v6-x-u-transparent pf-v6-x-u-borderless pf-v6-c-page__main-section--max-width pf-v6-x-c-page__main-section--full-width-lg pf-v6-u-px-0 pf-v6-u-pb-0 pf-v6-u-pt-0"
+     >
+-      <div class="pf-v6-c-page__main pf-v6-c-content">
+-        <div class="pf-v6-c-card pf-v6-c-card--full-width-lg">
++        <div class="pf-v6-c-page__main pf-v6-c-content">
++          <div
++            class="pf-v6-c-card pf-v6-c-card--full-width-lg"
++          >
+           <div class="pf-v6-c-card__body">
+             {{ .Content }}
+             {{ with .Params.Updated }}
+
