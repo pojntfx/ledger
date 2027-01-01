@@ -1,0 +1,507 @@
+From 7c2ffa80ccb6f36f75f02d801474592b26a874f9 Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Sat, 02 Jan 2027 00:36:35 +0100
+Subject: [PATCH] feat: Add manual port forward logic to the store
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/pkg/state/access.go b/pkg/state/access.go
+index bbe9d8f13172192f8ed893ff47b6b9b439ce6c14..84c867a39a5ac81b9d95855cc3768e51afc2db51 100644
+--- a/pkg/state/access.go
++++ b/pkg/state/access.go
+@@ -8,12 +8,16 @@ 	"strings"
+ )
+ 
+ var (
+-	ErrCouldNotAddShare      = errors.New("could not add shared folder")
+-	ErrCouldNotFindShare     = errors.New("could not find shared folder")
+-	ErrCouldNotAddUSBDevice  = errors.New("could not add USB device")
+-	ErrCouldNotFindUSBDevice = errors.New("could not find USB device")
+-	ErrCouldNotAddUSBPort    = errors.New("could not add USB port")
+-	ErrCouldNotFindUSBPort   = errors.New("could not find USB port")
++	ErrCouldNotAddShare        = errors.New("could not add shared folder")
++	ErrCouldNotFindShare       = errors.New("could not find shared folder")
++	ErrCouldNotAddUSBDevice    = errors.New("could not add USB device")
++	ErrCouldNotFindUSBDevice   = errors.New("could not find USB device")
++	ErrCouldNotAddUSBPort      = errors.New("could not add USB port")
++	ErrCouldNotFindUSBPort     = errors.New("could not find USB port")
++	ErrCouldNotAddPortForward  = errors.New("could not add port forward")
++	ErrCouldNotFindPortForward = errors.New("could not find port forward")
++	ErrHostPortUnavailable     = errors.New("host port is unavailable")
++	ErrGuestPortUnavailable    = errors.New("guest port is unavailable")
+ )
+ 
+ type SharedFolder struct {
+@@ -38,6 +42,27 @@ 	Buses   []int
+ 	Present bool
+ }
+ 
++type PortProtocol string
++
++const (
++	PortProtocolTCP PortProtocol = "tcp"
++	PortProtocolUDP PortProtocol = "udp"
++)
++
++type PortDirection string
++
++const (
++	PortDirectionGuestToHost PortDirection = "guest-to-host"
++	PortDirectionHostToGuest PortDirection = "host-to-guest"
++)
++
++type PortForward struct {
++	Protocol  PortProtocol
++	Direction PortDirection
++	HostPort  int
++	GuestPort int
++}
++
+ type GuestApplication struct {
+ 	Name    string
+ 	ID      string
+@@ -51,6 +76,8 @@ 	OpenSerialConsole     bool
+ 	OpenSSH               bool
+ 	AddShare              bool
+ 	RemoveShare           bool
++	AddPortForward        bool
++	RemovePortForward     bool
+ 	AddUSBDevice          bool
+ 	RemoveUSBDevice       bool
+ 	AddUSBPort            bool
+@@ -81,8 +108,156 @@ 	{Name: "USB 3 HUB", Port: "3.1", Address: "0000:00:14.0", Device: "SanDisk Ultra USB 3.0", Buses: []int{1, 2}, Present: true},
+ 	{Name: "USB 2 HUB", Port: "1.2", Address: "0000:00:1a.0", Buses: []int{1, 2}, Present: false},
+ }
+ 
++// TODO: Remove this mock once actual implementation exists
++var hostBusyPorts = []int{3000}
++
++var guestListeningPorts = []PortForward{
++	{Protocol: PortProtocolTCP, GuestPort: 3000},
++	{Protocol: PortProtocolTCP, GuestPort: 8000},
++	{Protocol: PortProtocolUDP, GuestPort: 5353},
++}
++
+ func (s *Store) GuestApplications() []GuestApplication {
+ 	return slices.Clone(guestApplications)
++}
++
++func (s *Store) ValidatePortForward(id string, forward PortForward) error {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++
++	return s.validatePortForward(id, normalizePortForward(forward))
++}
++
++func (s *Store) AddPortForward(ctx context.Context, id string, forward PortForward) error {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++
++	entry, info, err := s.accessMachine(id)
++	if err != nil {
++		return err
++	}
++	if !info.Access.AddPortForward {
++		return ErrCouldNotAddPortForward
++	}
++
++	forward = normalizePortForward(forward)
++	if err := s.validatePortForward(id, forward); err != nil {
++		return err
++	}
++
++	entry.portForwards = append(entry.portForwards, forward)
++	entry.config.PortForwards = slices.Clone(entry.portForwards)
++
++	return s.onChange(ctx)
++}
++
++func (s *Store) RemovePortForward(ctx context.Context, id string, forward PortForward) error {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++
++	entry, info, err := s.accessMachine(id)
++	if err != nil {
++		return err
++	}
++	if !info.Access.RemovePortForward {
++		return ErrCouldNotFindPortForward
++	}
++
++	forward = normalizePortForward(forward)
++	for index, current := range entry.portForwards {
++		if current.Protocol != forward.Protocol ||
++			current.Direction != forward.Direction ||
++			current.HostPort != forward.HostPort ||
++			current.GuestPort != forward.GuestPort {
++			continue
++		}
++
++		entry.portForwards = slices.Delete(entry.portForwards, index, index+1)
++		entry.config.PortForwards = slices.Clone(entry.portForwards)
++
++		return s.onChange(ctx)
++	}
++
++	return ErrCouldNotFindPortForward
++}
++
++func normalizePortForward(forward PortForward) PortForward {
++	forward.Protocol = PortProtocol(strings.ToLower(strings.TrimSpace(string(forward.Protocol))))
++
++	return forward
++}
++
++func validPortProtocol(protocol PortProtocol) bool {
++	return protocol == PortProtocolTCP || protocol == PortProtocolUDP
++}
++
++func validPortNumber(port int) bool {
++	return port >= 1 && port <= 65535
++}
++
++func validPortDirection(direction PortDirection) bool {
++	return direction == PortDirectionGuestToHost || direction == PortDirectionHostToGuest
++}
++
++func (s *Store) validatePortForward(id string, forward PortForward) error {
++	if _, ok := s.machines[id]; !ok {
++		return ErrCouldNotFindMachine
++	}
++	if !validPortProtocol(forward.Protocol) ||
++		!validPortDirection(forward.Direction) ||
++		!validPortNumber(forward.HostPort) ||
++		!validPortNumber(forward.GuestPort) {
++		return ErrCouldNotAddPortForward
++	}
++
++	switch forward.Direction {
++	case PortDirectionGuestToHost:
++		if s.hostBindPortBusy(forward.Protocol, forward.HostPort) {
++			return ErrHostPortUnavailable
++		}
++	case PortDirectionHostToGuest:
++		if s.guestBindPortBusy(id, forward.Protocol, forward.GuestPort) {
++			return ErrGuestPortUnavailable
++		}
++	}
++
++	return nil
++}
++
++func (s *Store) hostBindPortBusy(protocol PortProtocol, hostPort int) bool {
++	if slices.Contains(hostBusyPorts, hostPort) {
++		return true
++	}
++
++	for _, entry := range s.machines {
++		for _, forward := range entry.portForwards {
++			if forward.Direction == PortDirectionGuestToHost && forward.Protocol == protocol && forward.HostPort == hostPort {
++				return true
++			}
++		}
++	}
++
++	return false
++}
++
++func (s *Store) guestBindPortBusy(id string, protocol PortProtocol, guestPort int) bool {
++	for _, listener := range guestListeningPorts {
++		if listener.Protocol == protocol && listener.GuestPort == guestPort {
++			return true
++		}
++	}
++
++	entry, ok := s.machines[id]
++	if !ok {
++		return false
++	}
++	for _, forward := range entry.portForwards {
++		if forward.Direction == PortDirectionHostToGuest && forward.Protocol == protocol && forward.GuestPort == guestPort {
++			return true
++		}
++	}
++
++	return false
+ }
+ 
+ func (s *Store) AvailableUSBDevices() []USBDevice {
+diff --git a/pkg/state/access_test.go b/pkg/state/access_test.go
+index 8d2701fc988eae55457ff1c015869b44b2be53d9..33b5dd1cb44b29cebfb3e27295506d73d0729d54 100644
+--- a/pkg/state/access_test.go
++++ b/pkg/state/access_test.go
+@@ -109,6 +109,117 @@ 	require.False(t, s.Machines()[0].Ports[0].Present)
+ 	require.Empty(t, s.Machines()[0].Ports[0].Device)
+ }
+ 
++func machineInfoNamed(t *testing.T, s *Store, name string) MachineInfo {
++	t.Helper()
++
++	for _, info := range s.Machines() {
++		if info.Name == name {
++			return info
++		}
++	}
++
++	t.Fatalf("machine %s not found", name)
++
++	return MachineInfo{}
++}
++
++func startTestingMachine(t *testing.T, s *Store, name string) {
++	t.Helper()
++
++	require.NoError(t, s.Start(t.Context(), name))
++	for range machineTransitionTicks + machineReadyTicks {
++		require.NoError(t, s.advance(t.Context()))
++	}
++	require.True(t, machineInfoNamed(t, s, name).Ready)
++}
++
++func TestStorePortForwardValidation(t *testing.T) {
++	s := newTestingStore(t, func(_ context.Context) (bool, error) { return false, nil })
++	require.NoError(t, s.AddMachine(t.Context(), MachineConfig{Name: "m1"}))
++	require.NoError(t, s.AddMachine(t.Context(), MachineConfig{Name: "m2"}))
++
++	hostRule := func(hostPort int) PortForward {
++		return PortForward{Protocol: PortProtocolTCP, Direction: PortDirectionGuestToHost, HostPort: hostPort, GuestPort: 80}
++	}
++	require.Equal(t, ErrCouldNotFindMachine, s.ValidatePortForward("missing", hostRule(8080)))
++	require.Equal(t, ErrCouldNotAddPortForward, s.ValidatePortForward("m1", PortForward{Protocol: PortProtocol("sctp"), Direction: PortDirectionGuestToHost, HostPort: 8080, GuestPort: 80}))
++	require.Equal(t, ErrCouldNotAddPortForward, s.ValidatePortForward("m1", PortForward{Protocol: PortProtocolTCP, Direction: PortDirection("sideways"), HostPort: 8080, GuestPort: 80}))
++	require.Equal(t, ErrCouldNotAddPortForward, s.ValidatePortForward("m1", hostRule(0)))
++	require.Equal(t, ErrCouldNotAddPortForward, s.ValidatePortForward("m1", PortForward{Protocol: PortProtocolTCP, Direction: PortDirectionGuestToHost, HostPort: 8080, GuestPort: 65536}))
++
++	require.Equal(t, ErrHostPortUnavailable, s.ValidatePortForward("m1", hostRule(3000)))
++	require.ErrorIs(t, s.AddPortForward(t.Context(), "m1", hostRule(3000)), ErrHostPortUnavailable)
++
++	first := hostRule(8080)
++	first.Protocol = PortProtocol(" TCP ")
++	require.NoError(t, s.AddPortForward(t.Context(), "m1", first))
++	expectedFirst := PortForward{Protocol: PortProtocolTCP, Direction: PortDirectionGuestToHost, HostPort: 8080, GuestPort: 80}
++	require.Equal(t, []PortForward{expectedFirst}, machineInfoNamed(t, s, "m1").PortForwards)
++
++	require.Equal(t, ErrHostPortUnavailable, s.ValidatePortForward("m1", hostRule(8080)))
++	require.Equal(t, ErrHostPortUnavailable, s.ValidatePortForward("m2", hostRule(8080)))
++	udp8080 := hostRule(8080)
++	udp8080.Protocol = PortProtocolUDP
++	require.NoError(t, s.AddPortForward(t.Context(), "m1", udp8080))
++	require.NoError(t, s.AddPortForward(t.Context(), "m1", hostRule(8081)))
++
++	reverse := PortForward{Protocol: PortProtocolTCP, Direction: PortDirectionHostToGuest, HostPort: 3000, GuestPort: 9000}
++	require.NoError(t, s.ValidatePortForward("m1", reverse))
++	require.NoError(t, s.AddPortForward(t.Context(), "m1", reverse))
++	guestBusy := reverse
++	guestBusy.GuestPort = 3000
++	require.Equal(t, ErrGuestPortUnavailable, s.ValidatePortForward("m1", guestBusy))
++	udpGuestBusy := guestBusy
++	udpGuestBusy.Protocol = PortProtocolUDP
++	udpGuestBusy.GuestPort = 5353
++	require.Equal(t, ErrGuestPortUnavailable, s.ValidatePortForward("m1", udpGuestBusy))
++	guestDuplicate := reverse
++	guestDuplicate.HostPort = 4001
++	require.Equal(t, ErrGuestPortUnavailable, s.ValidatePortForward("m1", guestDuplicate))
++	require.Equal(t, ErrCouldNotFindPortForward, s.RemovePortForward(t.Context(), "m1", guestDuplicate))
++
++	machines := machineInfoNamed(t, s, "m1")
++	machines.PortForwards[0].HostPort = 9999
++	require.Equal(t, 8080, machineInfoNamed(t, s, "m1").PortForwards[0].HostPort)
++
++	require.NoError(t, s.RemovePortForward(t.Context(), "m1", udp8080))
++	require.Len(t, machineInfoNamed(t, s, "m1").PortForwards, 3)
++	require.Equal(t, ErrHostPortUnavailable, s.ValidatePortForward("m1", hostRule(8080)))
++	require.NoError(t, s.RemovePortForward(t.Context(), "m1", expectedFirst))
++	require.NoError(t, s.ValidatePortForward("m1", hostRule(8080)))
++}
++
++func TestStorePortForwardPersistence(t *testing.T) {
++	s := newTestingStore(t, func(_ context.Context) (bool, error) { return false, nil })
++	addInstalledTestingMachine(t, s, "m1")
++
++	first := PortForward{Protocol: PortProtocolTCP, Direction: PortDirectionGuestToHost, HostPort: 3001, GuestPort: 3000}
++	second := PortForward{Protocol: PortProtocolUDP, Direction: PortDirectionHostToGuest, HostPort: 5353, GuestPort: 15353}
++	require.NoError(t, s.AddPortForward(t.Context(), "m1", first))
++	require.NoError(t, s.AddPortForward(t.Context(), "m1", second))
++
++	require.NoError(t, s.UpdateMachine(t.Context(), "m1", MachineConfig{Name: "m1", MemoryGiB: 16}))
++	updated := machineInfoNamed(t, s, "m1")
++	require.Equal(t, 16, updated.MemoryGiB)
++	require.Equal(t, []PortForward{first, second}, updated.PortForwards)
++
++	startTestingMachine(t, s, "m1")
++	require.Equal(t, []PortForward{first, second}, machineInfoNamed(t, s, "m1").PortForwards)
++
++	require.NoError(t, s.Stop(t.Context(), "m1"))
++	for range machineTransitionTicks {
++		require.NoError(t, s.advance(t.Context()))
++	}
++	require.Equal(t, []PortForward{first, second}, machineInfoNamed(t, s, "m1").PortForwards)
++
++	startTestingMachine(t, s, "m1")
++	require.NoError(t, s.RemovePortForward(t.Context(), "m1", second))
++	require.Equal(t, []PortForward{first}, machineInfoNamed(t, s, "m1").PortForwards)
++
++	require.NoError(t, s.Restart(t.Context(), "m1"))
++	require.Equal(t, []PortForward{first}, machineInfoNamed(t, s, "m1").PortForwards)
++}
++
+ func TestStoreGuestApplications(t *testing.T) {
+ 	s := newTestingStore(t, func(_ context.Context) (bool, error) { return false, nil })
+ 
+diff --git a/pkg/state/constants.go b/pkg/state/constants.go
+index 960698f5fb95d3ba15601a45aaccb6bafbd0bf29..ea1ae164e11ee54c9ea8763c1283231b35590da7 100644
+--- a/pkg/state/constants.go
++++ b/pkg/state/constants.go
+@@ -106,6 +106,8 @@ 	triggerMachineOpenSerialConsole     machineTrigger = "openSerialConsole"
+ 	triggerMachineOpenSSH               machineTrigger = "openSSH"
+ 	triggerMachineAddShare              machineTrigger = "addShare"
+ 	triggerMachineRemoveShare           machineTrigger = "removeShare"
++	triggerMachineAddPortForward        machineTrigger = "addPortForward"
++	triggerMachineRemovePortForward     machineTrigger = "removePortForward"
+ 	triggerMachineAddUSBDevice          machineTrigger = "addUSBDevice"
+ 	triggerMachineRemoveUSBDevice       machineTrigger = "removeUSBDevice"
+ 	triggerMachineAddUSBPort            machineTrigger = "addUSBPort"
+diff --git a/pkg/state/machine.go b/pkg/state/machine.go
+index 32a495fbf8b4bdc895c522cff8f6349cdcb85481..502796e0231c0d46a4766a68b8334d93f6862438 100644
+--- a/pkg/state/machine.go
++++ b/pkg/state/machine.go
+@@ -47,20 +47,21 @@ 	MachineNetworkStream MachineNetwork = "stream"
+ )
+ 
+ type MachineConfig struct {
+-	Name        string
+-	VCPUs       int
+-	MemoryGiB   int
+-	DiskGiB     int
+-	Display     MachineDisplay
+-	GPU         MachineGPU
+-	Audio       MachineAudio
+-	NetLAN      MachineNetwork
+-	NetFallback MachineNetwork
+-	SecureBoot  bool
+-	HugePages   bool
+-	Shares      []SharedFolder
+-	Devices     []USBDevice
+-	Ports       []USBPort
++	Name         string
++	VCPUs        int
++	MemoryGiB    int
++	DiskGiB      int
++	Display      MachineDisplay
++	GPU          MachineGPU
++	Audio        MachineAudio
++	NetLAN       MachineNetwork
++	NetFallback  MachineNetwork
++	SecureBoot   bool
++	HugePages    bool
++	Shares       []SharedFolder
++	Devices      []USBDevice
++	Ports        []USBPort
++	PortForwards []PortForward
+ }
+ 
+ type InstallProgress struct {
+@@ -104,6 +105,7 @@ 	LastActive      time.Time
+ 	Shares          []SharedFolder
+ 	Devices         []USBDevice
+ 	Ports           []USBPort
++	PortForwards    []PortForward
+ 	Status          MachineStatus
+ 	Ready           bool
+ 	AgentOutdated   bool
+@@ -159,6 +161,8 @@ 		Configure(machineNotInstalled).
+ 		Permit(triggerMachineInstall, machineInstalling).
+ 		Ignore(triggerMachineAddShare).
+ 		Ignore(triggerMachineRemoveShare).
++		Ignore(triggerMachineAddPortForward).
++		Ignore(triggerMachineRemovePortForward).
+ 		Ignore(triggerMachineAddUSBDevice).
+ 		Ignore(triggerMachineRemoveUSBDevice).
+ 		Ignore(triggerMachineAddUSBPort).
+@@ -219,6 +223,8 @@ 		Configure(machineInstallFailed).
+ 		Permit(triggerMachineInstall, machineInstalling).
+ 		Ignore(triggerMachineAddShare).
+ 		Ignore(triggerMachineRemoveShare).
++		Ignore(triggerMachineAddPortForward).
++		Ignore(triggerMachineRemovePortForward).
+ 		Ignore(triggerMachineAddUSBDevice).
+ 		Ignore(triggerMachineRemoveUSBDevice).
+ 		Ignore(triggerMachineAddUSBPort).
+@@ -231,6 +237,8 @@ 		Permit(triggerMachineStart, machineStarting).
+ 		Permit(triggerMachineUpdateAgent, machineUpdatingAgent).
+ 		Ignore(triggerMachineAddShare).
+ 		Ignore(triggerMachineRemoveShare).
++		Ignore(triggerMachineAddPortForward).
++		Ignore(triggerMachineRemovePortForward).
+ 		Ignore(triggerMachineAddUSBDevice).
+ 		Ignore(triggerMachineRemoveUSBDevice).
+ 		Ignore(triggerMachineAddUSBPort).
+@@ -256,6 +264,8 @@ 		Ignore(triggerMachineOpenSerialConsole).
+ 		Ignore(triggerMachineOpenSSH, m.isReady).
+ 		Ignore(triggerMachineAddShare).
+ 		Ignore(triggerMachineRemoveShare).
++		Ignore(triggerMachineAddPortForward).
++		Ignore(triggerMachineRemovePortForward).
+ 		Ignore(triggerMachineAddUSBDevice).
+ 		Ignore(triggerMachineRemoveUSBDevice).
+ 		OnExitWith(triggerMachineUpdateAgent, m.rememberRunningResume).
+@@ -297,6 +307,8 @@ 		{trigger: triggerMachineOpenSerialConsole, action: &actions.OpenSerialConsole},
+ 		{trigger: triggerMachineOpenSSH, args: []any{ready}, action: &actions.OpenSSH},
+ 		{trigger: triggerMachineAddShare, action: &actions.AddShare},
+ 		{trigger: triggerMachineRemoveShare, action: &actions.RemoveShare},
++		{trigger: triggerMachineAddPortForward, action: &actions.AddPortForward},
++		{trigger: triggerMachineRemovePortForward, action: &actions.RemovePortForward},
+ 		{trigger: triggerMachineAddUSBDevice, action: &actions.AddUSBDevice},
+ 		{trigger: triggerMachineRemoveUSBDevice, action: &actions.RemoveUSBDevice},
+ 		{trigger: triggerMachineAddUSBPort, action: &actions.AddUSBPort},
+diff --git a/pkg/state/store.go b/pkg/state/store.go
+index ef89437f3d62cb5c50291b7223180bca5df67362..40c3b6f524d783801dca78d8fa71849100230e1c 100644
+--- a/pkg/state/store.go
++++ b/pkg/state/store.go
+@@ -42,6 +42,7 @@ 	usage          MachineUsage
+ 	shares         []SharedFolder
+ 	devices        []USBDevice
+ 	ports          []USBPort
++	portForwards   []PortForward
+ 	ready          bool
+ 	agentOutdated  bool
+ 	lastActive     time.Time
+@@ -415,14 +416,16 @@ 		config.NetFallback = MachineNetworkPasst
+ 	}
+ 
+ 	entry := &machineEntry{
+-		config:  config,
+-		install: newInstallProgress(),
+-		shares:  slices.Clone(config.Shares),
+-		devices: slices.Clone(config.Devices),
+-		ports:   cloneUSBPorts(config.Ports),
++		config:       config,
++		install:      newInstallProgress(),
++		shares:       slices.Clone(config.Shares),
++		devices:      slices.Clone(config.Devices),
++		ports:        cloneUSBPorts(config.Ports),
++		portForwards: slices.Clone(config.PortForwards),
+ 
+ 		lastActive: time.Now().UTC(),
+ 	}
++	entry.config.PortForwards = slices.Clone(entry.portForwards)
+ 	entry.machine = NewMachine(s.ctx, s.log, &MachineHooks{
+ 		OnStatusChange: func(ctx context.Context, status MachineStatus) error {
+ 			s.machineStatuses[entry.config.Name] = status
+@@ -484,6 +487,7 @@ 			Usage:           entry.usage,
+ 			Shares:          slices.Clone(entry.shares),
+ 			Devices:         slices.Clone(entry.devices),
+ 			Ports:           s.presentUSBPorts(entry.ports),
++			PortForwards:    slices.Clone(entry.portForwards),
+ 			Access:          access,
+ 		})
+ 	}
+@@ -519,6 +523,7 @@ 		}
+ 	}
+ 
+ 	delete(s.machines, id)
++	config.PortForwards = slices.Clone(entry.portForwards)
+ 	entry.config = config
+ 	entry.shares = slices.Clone(config.Shares)
+ 	entry.devices = slices.Clone(config.Devices)
+
