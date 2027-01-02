@@ -1,0 +1,350 @@
+From 507c2b2f3bd57a979964f5b782f2b0582d09990d Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Sat, 02 Jan 2027 01:27:32 +0100
+Subject: [PATCH] feat: Add manual port forward logic to the store
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/pkg/state/access.go b/pkg/state/access.go
+index 84c867a39a5ac81b9d95855cc3768e51afc2db51..f4fc7d03bf5872ab95f39af7061acd9e4cdbc4c4 100644
+--- a/pkg/state/access.go
++++ b/pkg/state/access.go
+@@ -3,6 +3,7 @@
+ import (
+ 	"context"
+ 	"errors"
++	"math"
+ 	"slices"
+ 	"strings"
+ )
+@@ -56,11 +57,20 @@ 	PortDirectionGuestToHost PortDirection = "guest-to-host"
+ 	PortDirectionHostToGuest PortDirection = "host-to-guest"
+ )
+ 
++type PortForwardState string
++
++const (
++	PortForwardStateManual      PortForwardState = "manual"
++	PortForwardStateAutomatic   PortForwardState = "automatic"
++	PortForwardStateUnavailable PortForwardState = "unavailable"
++)
++
+ type PortForward struct {
+ 	Protocol  PortProtocol
+ 	Direction PortDirection
+ 	HostPort  int
+ 	GuestPort int
++	State     PortForwardState
+ }
+ 
+ type GuestApplication struct {
+@@ -141,6 +151,7 @@ 		return ErrCouldNotAddPortForward
+ 	}
+ 
+ 	forward = normalizePortForward(forward)
++	forward.State = PortForwardStateManual
+ 	if err := s.validatePortForward(id, forward); err != nil {
+ 		return err
+ 	}
+@@ -187,12 +198,31 @@
+ 	return forward
+ }
+ 
++func (s *Store) SetPortAutoForward(ctx context.Context, id string, enabled bool) error {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++
++	entry, info, err := s.accessMachine(id)
++	if err != nil {
++		return err
++	}
++	if !info.Access.AddPortForward {
++		return ErrCouldNotAddPortForward
++	}
++
++	entry.portAutoForward = enabled
++	entry.config.PortAutoForward = enabled
++	s.syncAutoPortForwards(entry)
++
++	return s.onChange(ctx)
++}
++
+ func validPortProtocol(protocol PortProtocol) bool {
+ 	return protocol == PortProtocolTCP || protocol == PortProtocolUDP
+ }
+ 
+ func validPortNumber(port int) bool {
+-	return port >= 1 && port <= 65535
++	return port >= 1 && port <= math.MaxUint16
+ }
+ 
+ func validPortDirection(direction PortDirection) bool {
+@@ -258,6 +288,36 @@ 		}
+ 	}
+ 
+ 	return false
++}
++
++func (s *Store) syncAutoPortForwards(entry *machineEntry) {
++	entry.portForwards = slices.DeleteFunc(entry.portForwards, func(f PortForward) bool {
++		return f.State != PortForwardStateManual
++	})
++
++	if entry.portAutoForward && entry.ready && s.machineStatuses[entry.config.Name] == MachineStatusRunning {
++		for _, listener := range guestListeningPorts {
++			if slices.ContainsFunc(entry.portForwards, func(f PortForward) bool {
++				return f.Protocol == listener.Protocol && f.GuestPort == listener.GuestPort
++			}) {
++				continue
++			}
++
++			status := PortForwardStateAutomatic
++			if s.hostBindPortBusy(listener.Protocol, listener.GuestPort) {
++				status = PortForwardStateUnavailable
++			}
++			entry.portForwards = append(entry.portForwards, PortForward{
++				Protocol:  listener.Protocol,
++				Direction: PortDirectionGuestToHost,
++				HostPort:  listener.GuestPort,
++				GuestPort: listener.GuestPort,
++				State:     status,
++			})
++		}
++	}
++
++	entry.config.PortForwards = slices.Clone(entry.portForwards)
+ }
+ 
+ func (s *Store) AvailableUSBDevices() []USBDevice {
+diff --git a/pkg/state/access_test.go b/pkg/state/access_test.go
+index 33b5dd1cb44b29cebfb3e27295506d73d0729d54..e3316376313c773ba65f66c27cd7c56503156a75 100644
+--- a/pkg/state/access_test.go
++++ b/pkg/state/access_test.go
+@@ -153,7 +153,7 @@
+ 	first := hostRule(8080)
+ 	first.Protocol = PortProtocol(" TCP ")
+ 	require.NoError(t, s.AddPortForward(t.Context(), "m1", first))
+-	expectedFirst := PortForward{Protocol: PortProtocolTCP, Direction: PortDirectionGuestToHost, HostPort: 8080, GuestPort: 80}
++	expectedFirst := PortForward{Protocol: PortProtocolTCP, Direction: PortDirectionGuestToHost, HostPort: 8080, GuestPort: 80, State: PortForwardStateManual}
+ 	require.Equal(t, []PortForward{expectedFirst}, machineInfoNamed(t, s, "m1").PortForwards)
+ 
+ 	require.Equal(t, ErrHostPortUnavailable, s.ValidatePortForward("m1", hostRule(8080)))
+@@ -193,8 +193,8 @@ func TestStorePortForwardPersistence(t *testing.T) {
+ 	s := newTestingStore(t, func(_ context.Context) (bool, error) { return false, nil })
+ 	addInstalledTestingMachine(t, s, "m1")
+ 
+-	first := PortForward{Protocol: PortProtocolTCP, Direction: PortDirectionGuestToHost, HostPort: 3001, GuestPort: 3000}
+-	second := PortForward{Protocol: PortProtocolUDP, Direction: PortDirectionHostToGuest, HostPort: 5353, GuestPort: 15353}
++	first := PortForward{Protocol: PortProtocolTCP, Direction: PortDirectionGuestToHost, HostPort: 3001, GuestPort: 3000, State: PortForwardStateManual}
++	second := PortForward{Protocol: PortProtocolUDP, Direction: PortDirectionHostToGuest, HostPort: 5353, GuestPort: 15353, State: PortForwardStateManual}
+ 	require.NoError(t, s.AddPortForward(t.Context(), "m1", first))
+ 	require.NoError(t, s.AddPortForward(t.Context(), "m1", second))
+ 
+@@ -218,6 +218,50 @@ 	require.Equal(t, []PortForward{first}, machineInfoNamed(t, s, "m1").PortForwards)
+ 
+ 	require.NoError(t, s.Restart(t.Context(), "m1"))
+ 	require.Equal(t, []PortForward{first}, machineInfoNamed(t, s, "m1").PortForwards)
++}
++
++func TestStoreAutoPortForwards(t *testing.T) {
++	s := newTestingStore(t, func(_ context.Context) (bool, error) { return false, nil })
++	addInstalledTestingMachine(t, s, "m1")
++
++	manual := PortForward{Protocol: PortProtocolTCP, Direction: PortDirectionGuestToHost, HostPort: 3001, GuestPort: 9000, State: PortForwardStateManual}
++	manualInput := manual
++	manualInput.State = PortForwardStateAutomatic
++	require.NoError(t, s.AddPortForward(t.Context(), "m1", manualInput))
++	require.Equal(t, []PortForward{manual}, machineInfoNamed(t, s, "m1").PortForwards)
++
++	autoForwards := func() []PortForward {
++		auto := []PortForward{}
++		for _, forward := range machineInfoNamed(t, s, "m1").PortForwards {
++			if forward.State != PortForwardStateManual {
++				auto = append(auto, forward)
++			}
++		}
++		return auto
++	}
++
++	require.NoError(t, s.SetPortAutoForward(t.Context(), "m1", true))
++	require.True(t, machineInfoNamed(t, s, "m1").PortAutoForward)
++	require.Empty(t, autoForwards())
++
++	startTestingMachine(t, s, "m1")
++	expectedAuto := []PortForward{
++		{Protocol: PortProtocolTCP, Direction: PortDirectionGuestToHost, HostPort: 3000, GuestPort: 3000, State: PortForwardStateUnavailable},
++		{Protocol: PortProtocolTCP, Direction: PortDirectionGuestToHost, HostPort: 8000, GuestPort: 8000, State: PortForwardStateAutomatic},
++		{Protocol: PortProtocolUDP, Direction: PortDirectionGuestToHost, HostPort: 5353, GuestPort: 5353, State: PortForwardStateAutomatic},
++	}
++	require.Equal(t, expectedAuto, autoForwards())
++
++	require.NoError(t, s.SetPortAutoForward(t.Context(), "m1", false))
++	require.False(t, machineInfoNamed(t, s, "m1").PortAutoForward)
++	require.Empty(t, autoForwards())
++
++	require.NoError(t, s.SetPortAutoForward(t.Context(), "m1", true))
++	require.Equal(t, expectedAuto, autoForwards())
++
++	require.NoError(t, s.Stop(t.Context(), "m1"))
++	require.Empty(t, autoForwards())
++	require.Equal(t, manual, machineInfoNamed(t, s, "m1").PortForwards[0])
+ }
+ 
+ func TestStoreGuestApplications(t *testing.T) {
+diff --git a/pkg/state/machine.go b/pkg/state/machine.go
+index 502796e0231c0d46a4766a68b8334d93f6862438..b798f30b7b52faf61b7b10a2edcfe4101b7339b2 100644
+--- a/pkg/state/machine.go
++++ b/pkg/state/machine.go
+@@ -47,21 +47,22 @@ 	MachineNetworkStream MachineNetwork = "stream"
+ )
+ 
+ type MachineConfig struct {
+-	Name         string
+-	VCPUs        int
+-	MemoryGiB    int
+-	DiskGiB      int
+-	Display      MachineDisplay
+-	GPU          MachineGPU
+-	Audio        MachineAudio
+-	NetLAN       MachineNetwork
+-	NetFallback  MachineNetwork
+-	SecureBoot   bool
+-	HugePages    bool
+-	Shares       []SharedFolder
+-	Devices      []USBDevice
+-	Ports        []USBPort
+-	PortForwards []PortForward
++	Name            string
++	VCPUs           int
++	MemoryGiB       int
++	DiskGiB         int
++	Display         MachineDisplay
++	GPU             MachineGPU
++	Audio           MachineAudio
++	NetLAN          MachineNetwork
++	NetFallback     MachineNetwork
++	SecureBoot      bool
++	HugePages       bool
++	Shares          []SharedFolder
++	Devices         []USBDevice
++	Ports           []USBPort
++	PortForwards    []PortForward
++	PortAutoForward bool
+ }
+ 
+ type InstallProgress struct {
+@@ -106,6 +107,7 @@ 	Shares          []SharedFolder
+ 	Devices         []USBDevice
+ 	Ports           []USBPort
+ 	PortForwards    []PortForward
++	PortAutoForward bool
+ 	Status          MachineStatus
+ 	Ready           bool
+ 	AgentOutdated   bool
+diff --git a/pkg/state/store.go b/pkg/state/store.go
+index 40c3b6f524d783801dca78d8fa71849100230e1c..c69bc8ea3ccb911930f4c3e9d6b745dab8884274 100644
+--- a/pkg/state/store.go
++++ b/pkg/state/store.go
+@@ -35,19 +35,20 @@ 	"firefox",
+ }
+ 
+ type machineEntry struct {
+-	config         MachineConfig
+-	machine        *Machine
+-	install        InstallProgress
+-	usage          MachineUsage
+-	shares         []SharedFolder
+-	devices        []USBDevice
+-	ports          []USBPort
+-	portForwards   []PortForward
+-	ready          bool
+-	agentOutdated  bool
+-	lastActive     time.Time
+-	lifecycleTicks int
+-	readyTicks     int
++	config          MachineConfig
++	machine         *Machine
++	install         InstallProgress
++	usage           MachineUsage
++	shares          []SharedFolder
++	devices         []USBDevice
++	ports           []USBPort
++	portForwards    []PortForward
++	portAutoForward bool
++	ready           bool
++	agentOutdated   bool
++	lastActive      time.Time
++	lifecycleTicks  int
++	readyTicks      int
+ }
+ 
+ func newInstallProgress() InstallProgress {
+@@ -416,12 +417,13 @@ 		config.NetFallback = MachineNetworkPasst
+ 	}
+ 
+ 	entry := &machineEntry{
+-		config:       config,
+-		install:      newInstallProgress(),
+-		shares:       slices.Clone(config.Shares),
+-		devices:      slices.Clone(config.Devices),
+-		ports:        cloneUSBPorts(config.Ports),
+-		portForwards: slices.Clone(config.PortForwards),
++		config:          config,
++		install:         newInstallProgress(),
++		shares:          slices.Clone(config.Shares),
++		devices:         slices.Clone(config.Devices),
++		ports:           cloneUSBPorts(config.Ports),
++		portForwards:    slices.Clone(config.PortForwards),
++		portAutoForward: config.PortAutoForward,
+ 
+ 		lastActive: time.Now().UTC(),
+ 	}
+@@ -488,6 +490,7 @@ 			Shares:          slices.Clone(entry.shares),
+ 			Devices:         slices.Clone(entry.devices),
+ 			Ports:           s.presentUSBPorts(entry.ports),
+ 			PortForwards:    slices.Clone(entry.portForwards),
++			PortAutoForward: entry.portAutoForward,
+ 			Access:          access,
+ 		})
+ 	}
+@@ -524,6 +527,7 @@ 	}
+ 
+ 	delete(s.machines, id)
+ 	config.PortForwards = slices.Clone(entry.portForwards)
++	config.PortAutoForward = entry.portAutoForward
+ 	entry.config = config
+ 	entry.shares = slices.Clone(config.Shares)
+ 	entry.devices = slices.Clone(config.Devices)
+@@ -731,6 +735,7 @@ 	if err := m.Stop(ctx); err != nil {
+ 		return err
+ 	}
+ 
++	s.syncAutoPortForwards(s.machines[id])
+ 	s.machines[id].lifecycleTicks = 0
+ 	s.recordAction(ctx, ActionMachineStopped, id)
+ 
+@@ -770,6 +775,7 @@ 	if err := m.Restart(ctx); err != nil {
+ 		return err
+ 	}
+ 
++	s.syncAutoPortForwards(s.machines[id])
+ 	s.machines[id].ready = false
+ 	s.machines[id].lifecycleTicks = 0
+ 	s.machines[id].readyTicks = 0
+@@ -1387,6 +1393,7 @@ 				if entry.readyTicks >= machineReadyTicks {
+ 					entry.ready = true
+ 					entry.readyTicks = 0
+ 					entry.usage = newDemoUsage()
++					s.syncAutoPortForwards(entry)
+ 
+ 					if err := s.onChange(ctx); err != nil {
+ 						return err
+@@ -1399,6 +1406,7 @@ 			if entry.lifecycleTicks >= machineTransitionTicks {
+ 				entry.lifecycleTicks = 0
+ 				entry.ready = false
+ 				entry.readyTicks = 0
++				s.syncAutoPortForwards(entry)
+ 
+ 				if err := entry.machine.Stopped(ctx); err != nil {
+ 					return err
+
