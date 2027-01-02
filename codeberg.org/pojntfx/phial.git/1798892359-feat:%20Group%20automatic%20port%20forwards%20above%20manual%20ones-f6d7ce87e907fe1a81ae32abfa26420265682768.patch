@@ -1,0 +1,104 @@
+From f6d7ce87e907fe1a81ae32abfa26420265682768 Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Sat, 02 Jan 2027 13:19:19 +0100
+Subject: [PATCH] feat: Group automatic port forwards above manual ones
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/internal/components/machine_page.go b/internal/components/machine_page.go
+index b8e52cfbb741a6c9b2296821e214c0367df2fd28..0b6a897e4b5f58c8409ca24260ace26f7a500092 100644
+--- a/internal/components/machine_page.go
++++ b/internal/components/machine_page.go
+@@ -543,39 +543,50 @@ 			}
+ 		},
+ 	})
+ 
+-	for _, forward := range info.PortForwards {
+-		direction := L("Guest to Host")
+-		if forward.Direction == state.PortDirectionHostToGuest {
+-			direction = L("Host to Guest")
+-		}
+-		if forward.State == state.PortForwardStateAutomatic {
+-			direction += ", " + L("automatic")
+-		}
+-		failed := forward.State == state.PortForwardStateUnavailable
+-		if failed {
+-			direction = fmt.Sprintf(L("Host port %d is already in use on this host"), forward.HostPort)
+-		}
+-		onEdit := func() {
+-			if p.actions.OnEditPortForward != nil {
+-				p.actions.OnEditPortForward(p.machineName, forward)
++	for _, wantAutomatic := range []bool{true, false} {
++		for _, forward := range info.PortForwards {
++			if (forward.State != state.PortForwardStateManual) != wantAutomatic {
++				continue
++			}
++			direction := L("Guest to Host")
++			if forward.Direction == state.PortDirectionHostToGuest {
++				direction = L("Host to Guest")
++			}
++			if forward.State == state.PortForwardStateAutomatic {
++				direction += ", " + L("automatic")
++			}
++			icon := ""
++			if forward.State == state.PortForwardStateAutomatic {
++				icon = "system-run-symbolic"
++			}
++			failed := forward.State == state.PortForwardStateUnavailable
++			if failed {
++				icon = "dialog-error-symbolic"
++				direction = fmt.Sprintf(L("Host port %d is already in use on this host"), forward.HostPort)
++			}
++			onEdit := func() {
++				if p.actions.OnEditPortForward != nil {
++					p.actions.OnEditPortForward(p.machineName, forward)
++				}
+ 			}
+-		}
+-		onRemove := func() {
+-			if p.actions.OnRemovePortForward != nil {
+-				p.actions.OnRemovePortForward(p.machineName, forward)
++			onRemove := func() {
++				if p.actions.OnRemovePortForward != nil {
++					p.actions.OnRemovePortForward(p.machineName, forward)
++				}
+ 			}
++			rows = append(rows, machineAccessRow{
++				title:       fmt.Sprintf("%s %d:%d", strings.ToUpper(string(forward.Protocol)), forward.HostPort, forward.GuestPort),
++				subtitle:    direction,
++				startIcon:   icon,
++				failed:      failed,
++				sensitive:   removable,
++				menuTooltip: L("Port Forward Menu"),
++				menuActions: []machineRowMenuAction{
++					{label: L("_Edit Port Forward..."), activate: onEdit},
++					{label: L("_Stop Forwarding..."), activate: onRemove},
++				},
++			})
+ 		}
+-		rows = append(rows, machineAccessRow{
+-			title:       fmt.Sprintf("%s %d:%d", strings.ToUpper(string(forward.Protocol)), forward.HostPort, forward.GuestPort),
+-			subtitle:    direction,
+-			failed:      failed,
+-			sensitive:   removable,
+-			menuTooltip: L("Port Forward Menu"),
+-			menuActions: []machineRowMenuAction{
+-				{label: L("_Edit Port Forward..."), activate: onEdit},
+-				{label: L("_Stop Forwarding..."), activate: onRemove},
+-			},
+-		})
+ 	}
+ 
+ 	items := append([]machineAccessRow{}, rows...)
+@@ -716,7 +727,9 @@ 	row.SetTitle(item.title)
+ 	row.SetSubtitle(item.subtitle)
+ 	if item.failed {
+ 		row.AddCssClass("phial-step-failed")
+-		row.AddPrefix(&gtk.NewImageFromIconName("dialog-error-symbolic").Widget)
++	}
++	if item.startIcon != "" {
++		row.SetIconName(item.startIcon)
+ 	}
+ 
+ 	if len(item.menuActions) > 0 {
+
