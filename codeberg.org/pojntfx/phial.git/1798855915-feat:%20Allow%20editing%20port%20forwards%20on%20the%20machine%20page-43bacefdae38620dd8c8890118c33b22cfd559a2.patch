@@ -1,0 +1,267 @@
+From 43bacefdae38620dd8c8890118c33b22cfd559a2 Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Sat, 02 Jan 2027 03:11:55 +0100
+Subject: [PATCH] feat: Allow editing port forwards on the machine page
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/internal/components/machine_page.go b/internal/components/machine_page.go
+index 86a69ba6ec22d42f6cab9048368ac44e3943fdee..bcfa7893e7023df85ac621b6f3f3b3a294a6437f 100644
+--- a/internal/components/machine_page.go
++++ b/internal/components/machine_page.go
+@@ -52,15 +52,21 @@ 	model.Append(&item.Object)
+ 	item.Unref()
+ }
+ 
++type machineRowMenuAction struct {
++	label    string
++	activate func()
++}
++
+ type machineAccessRow struct {
+ 	title         string
+ 	failed        bool
+ 	subtitle      string
+ 	startIcon     string
+ 	removeTooltip string
++	menuTooltip   string
++	menuActions   []machineRowMenuAction
+ 	sensitive     bool
+ 	switchActive  bool
+-	onEdit        func()
+ 	onActivate    func()
+ 	onToggle      func(bool)
+ 	onRemove      func()
+@@ -101,6 +107,7 @@ 	OnSSH                   func(name string)
+ 	OnShareFolder           func(name string)
+ 	OnAddUSB                func(name string)
+ 	OnAddPortForward        func(name string)
++	OnEditPortForward       func(name string, forward state.PortForward)
+ 	OnTogglePortAutoForward func(name string, enabled bool)
+ 	OnRemovePortForward     func(name string, forward state.PortForward)
+ 	OnRemoveShare           func(name string, mount string)
+@@ -539,16 +546,25 @@ 		failed := forward.State == state.PortForwardStateUnavailable
+ 		if failed {
+ 			direction = fmt.Sprintf(L("Host port %d is already in use on this host"), forward.HostPort)
+ 		}
++		onEdit := func() {
++			if p.actions.OnEditPortForward != nil {
++				p.actions.OnEditPortForward(p.machineName, forward)
++			}
++		}
++		onRemove := func() {
++			if p.actions.OnRemovePortForward != nil {
++				p.actions.OnRemovePortForward(p.machineName, forward)
++			}
++		}
+ 		rows = append(rows, machineAccessRow{
+-			title:         fmt.Sprintf("%s %d:%d", strings.ToUpper(string(forward.Protocol)), forward.HostPort, forward.GuestPort),
+-			subtitle:      direction,
+-			failed:        failed,
+-			removeTooltip: L("Stop Forwarding..."),
+-			sensitive:     removable,
+-			onRemove: func() {
+-				if p.actions.OnRemovePortForward != nil {
+-					p.actions.OnRemovePortForward(p.machineName, forward)
+-				}
++			title:       fmt.Sprintf("%s %d:%d", strings.ToUpper(string(forward.Protocol)), forward.HostPort, forward.GuestPort),
++			subtitle:    direction,
++			failed:      failed,
++			sensitive:   removable,
++			menuTooltip: L("Port Forward Menu"),
++			menuActions: []machineRowMenuAction{
++				{label: L("_Edit Port Forward..."), activate: onEdit},
++				{label: L("_Stop Forwarding..."), activate: onRemove},
+ 			},
+ 		})
+ 	}
+@@ -596,6 +612,40 @@ 	}
+ 	appendMachineAccessRowItem(model, newMachineAccessRowItem(addRow))
+ }
+ 
++func (p *MachinePage) newMachineAccessRowMenu(tooltip string, actions []machineRowMenuAction) *gtk.MenuButton {
++	group := gio.NewSimpleActionGroup()
++	menu := gio.NewMenu()
++
++	for index, action := range actions {
++		actionName := fmt.Sprintf("action%d", index)
++		simpleAction := gio.NewSimpleAction(actionName, nil)
++		activate := action.activate
++		onActivate := func(gio.SimpleAction, uintptr) {
++			activate()
++		}
++		p.accessCallbacks = append(p.accessCallbacks, &onActivate)
++		simpleAction.ConnectActivate(&onActivate)
++		group.AddAction(simpleAction)
++		simpleAction.Unref()
++
++		item := gio.NewMenuItem(action.label, "row."+actionName)
++		menu.AppendItem(item)
++		item.Unref()
++	}
++
++	button := gtk.NewMenuButton()
++	button.SetIconName("view-more-symbolic")
++	button.SetTooltipText(tooltip)
++	button.SetValign(gtk.AlignCenterValue)
++	button.SetHasFrame(false)
++	button.SetMenuModel(&menu.MenuModel)
++	button.InsertActionGroup("row", group)
++	group.Unref()
++	menu.Unref()
++
++	return button
++}
++
+ func (p *MachinePage) createMachineAccessRow(itemPtr, _ uintptr) uintptr {
+ 	obj := gobject.ObjectNewFromInternalPtr(itemPtr)
+ 	item := (*machineAccessRowItem)(unsafe.Pointer(obj.GetData(dataKeyGoInstance)))
+@@ -641,7 +691,7 @@
+ 		return row.GoPointer()
+ 	}
+ 
+-	if item.onRemove == nil {
++	if len(item.menuActions) == 0 && item.onRemove == nil {
+ 		row := adw.NewActionRow()
+ 		row.SetTitle(item.title)
+ 		row.AddCssClass("dim-label")
+@@ -658,6 +708,11 @@ 	row.SetSubtitle(item.subtitle)
+ 	if item.failed {
+ 		row.AddCssClass("phial-step-failed")
+ 		row.AddPrefix(&gtk.NewImageFromIconName("dialog-error-symbolic").Widget)
++	}
++
++	if len(item.menuActions) > 0 {
++		row.AddSuffix(&p.newMachineAccessRowMenu(item.menuTooltip, item.menuActions).Widget)
++		return row.GoPointer()
+ 	}
+ 
+ 	button := gtk.NewButton()
+diff --git a/internal/components/main_window.go b/internal/components/main_window.go
+index 34cf07ea103e3bdb01f69f9b606776c44552ab42..d5d4db9ce2d128ebd9e852665e96fd12e9159189 100644
+--- a/internal/components/main_window.go
++++ b/internal/components/main_window.go
+@@ -869,6 +869,9 @@ 					},
+ 					OnAddPortForward: func(name string) {
+ 						w.portForwardDialog.Open(name)
+ 					},
++					OnEditPortForward: func(name string, forward state.PortForward) {
++						w.portForwardDialog.OpenEdit(name, forward)
++					},
+ 					OnTogglePortAutoForward: func(name string, enabled bool) {
+ 						if err := w.store.SetPortAutoForward(w.ctx, name, enabled); err != nil {
+ 							w.log.Error("Could not set automatic port forwarding", "err", err)
+diff --git a/internal/components/port_forward_dialog.go b/internal/components/port_forward_dialog.go
+index cfe298ab1272b864d118819623f5dba595855b72..d2d60b5a3e03c9b563eb6fa5550e637859506372 100644
+--- a/internal/components/port_forward_dialog.go
++++ b/internal/components/port_forward_dialog.go
+@@ -29,6 +29,8 @@ 	onNotice func(string)
+ 	parent   *gtk.Widget
+ 
+ 	machineName          string
++	editing              bool
++	originalForward      state.PortForward
+ 	updatingPorts        bool
+ 	hostPortEdited       bool
+ 	guestPortTouched     bool
+@@ -121,7 +123,13 @@ 	dialog.hostPortRow.GetAdjustment().ConnectValueChanged(&onHostPortChanged)
+ 
+ 	onForward := func(gtk.Button) {
+ 		forward := dialog.draft()
+-		if err := dialog.store.AddPortForward(dialog.ctx, dialog.machineName, forward); err != nil {
++		var err error
++		if dialog.editing {
++			err = dialog.store.UpdatePortForward(dialog.ctx, dialog.machineName, dialog.originalForward, forward)
++		} else {
++			err = dialog.store.AddPortForward(dialog.ctx, dialog.machineName, forward)
++		}
++		if err != nil {
+ 			if errors.Is(err, state.ErrHostPortUnavailable) || errors.Is(err, state.ErrGuestPortUnavailable) {
+ 				dialog.guestPortTouched = true
+ 				dialog.hostPortTouched = true
+@@ -130,11 +138,19 @@
+ 				return
+ 			}
+ 
+-			dialog.reportError(L("Could not forward port"), err)
++			if dialog.editing {
++				dialog.reportError(L("Could not update port forward"), err)
++			} else {
++				dialog.reportError(L("Could not forward port"), err)
++			}
+ 
+ 			return
+ 		}
+-		dialog.notify(L("Port forwarded"))
++		if dialog.editing {
++			dialog.notify(L("Port forward updated"))
++		} else {
++			dialog.notify(L("Port forwarded"))
++		}
+ 		dialog.Close()
+ 	}
+ 	dialog.callbacks = append(dialog.callbacks, &onForward)
+@@ -145,6 +161,8 @@ }
+ 
+ func (d *PortForwardDialog) Open(machineName string) {
+ 	d.machineName = machineName
++	d.editing = false
++	d.forwardButton.SetLabel(L("_Forward"))
+ 	d.Dialog.SetTitle(L("Forward a Port"))
+ 	d.title.SetTitle(L("Forward a Port"))
+ 	d.title.SetSubtitle(machineName)
+@@ -184,6 +202,39 @@ 	d.Present(d.parent)
+ 	d.guestPortRow.GrabFocus()
+ }
+ 
++func (d *PortForwardDialog) OpenEdit(machineName string, forward state.PortForward) {
++	d.machineName = machineName
++	d.editing = true
++	d.originalForward = forward
++	d.Dialog.SetTitle(L("Edit Port Forward"))
++	d.title.SetTitle(L("Edit Port Forward"))
++	d.title.SetSubtitle(machineName)
++	d.forwardButton.SetLabel(L("_Save"))
++
++	d.updatingPorts = true
++	if forward.Direction == state.PortDirectionHostToGuest {
++		d.directionRow.SetSelected(1)
++	} else {
++		d.directionRow.SetSelected(0)
++	}
++	if forward.Protocol == state.PortProtocolUDP {
++		d.protocolGroup.SetActive(1)
++	} else {
++		d.protocolGroup.SetActive(0)
++	}
++	d.guestPortRow.SetValue(float64(forward.GuestPort))
++	d.hostPortRow.SetValue(float64(forward.HostPort))
++	d.updatingPorts = false
++	d.guestPortTouched = false
++	d.hostPortTouched = forward.State == state.PortForwardStateUnavailable
++	d.hostPortEdited = true
++
++	d.validate()
++	d.Dialog.SetContentHeight(-1)
++	d.Present(d.parent)
++	d.guestPortRow.GrabFocus()
++}
++
+ func (d *PortForwardDialog) direction() state.PortDirection {
+ 	if d.directionRow.GetSelected() == 1 {
+ 		return state.PortDirectionHostToGuest
+@@ -210,7 +261,12 @@ 	}
+ }
+ 
+ func (d *PortForwardDialog) validate() {
+-	err := d.store.ValidatePortForward(d.machineName, d.draft())
++	var err error
++	if d.editing {
++		err = d.store.ValidatePortForward(d.machineName, d.draft(), d.originalForward)
++	} else {
++		err = d.store.ValidatePortForward(d.machineName, d.draft())
++	}
+ 
+ 	d.forwardButton.SetSensitive(err == nil)
+ 	d.guestPortRow.RemoveCssClass("error")
+
