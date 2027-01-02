@@ -1,0 +1,523 @@
+From ed2401fff243340bd1c0a97ecd7f7fcb466ea804 Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Sat, 02 Jan 2027 01:48:19 +0100
+Subject: [PATCH] feat: Add the port forward dialog
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/assets/resources/index.go b/assets/resources/index.go
+index 3ea569b73a26575a6b542156b99ef3205b4e39ba..ffd1a0654be125c3dbc4f695270515dde9205141 100644
+--- a/assets/resources/index.go
++++ b/assets/resources/index.go
+@@ -54,6 +54,7 @@ 	ResourceSSHDialogUIPath               = path.Join(AppPath, "ssh-dialog.ui")
+ 	ResourceGuestApplicationsDialogUIPath = path.Join(AppPath, "guest-applications-dialog.ui")
+ 	ResourceShareFolderDialogUIPath       = path.Join(AppPath, "share-folder-dialog.ui")
+ 	ResourceUSBDialogUIPath               = path.Join(AppPath, "usb-dialog.ui")
++	ResourcePortForwardDialogUIPath       = path.Join(AppPath, "port-forward-dialog.ui")
+ 	ResourceShortcutsDialogUIPath         = path.Join(AppPath, "shortcuts-dialog.ui")
+ 	ResourceMetainfoPath                  = path.Join(AppPath, "metainfo.xml")
+ 	ResourceIconPath                      = path.Join(AppPath, "icon.svg")
+diff --git a/assets/resources/index.gresource.xml b/assets/resources/index.gresource.xml
+index 466f01c8434083a4ad26494ae895ffaef8c1123e..ffc1786c02ea2ad943c60ad43485aee219929354 100644
+--- a/assets/resources/index.gresource.xml
++++ b/assets/resources/index.gresource.xml
+@@ -19,6 +19,7 @@         <file>ssh-dialog.ui</file>
+         <file>guest-applications-dialog.ui</file>
+         <file>share-folder-dialog.ui</file>
+         <file>usb-dialog.ui</file>
++        <file>port-forward-dialog.ui</file>
+         <file>shortcuts-dialog.ui</file>
+         <file>style.css</file>
+         <file>metainfo.xml</file>
+diff --git a/assets/resources/port-forward-dialog.blp b/assets/resources/port-forward-dialog.blp
+new file mode 100644
+index 0000000000000000000000000000000000000000..39599bc0a8f3dbd120e160b4dc73e247b6c2bfd0
+--- /dev/null
++++ b/assets/resources/port-forward-dialog.blp
+@@ -0,0 +1,140 @@
++using Gtk 4.0;
++using Adw 1;
++
++template $PhialPortForwardDialog: Adw.Dialog {
++  title: _("Forward a Port");
++  content-width: 360;
++  content-height: -1;
++  follows-content-size: false;
++
++  child: Adw.ToolbarView {
++    [top]
++    Adw.HeaderBar {
++      show-start-title-buttons: false;
++      show-end-title-buttons: false;
++
++      [start]
++      Button {
++        label: _("_Cancel");
++        use-underline: true;
++        action-name: "window.close";
++      }
++
++      title-widget: Adw.WindowTitle port_forward_title {
++        title: _("Forward a Port");
++      };
++
++      [end]
++      Button forward_button {
++        sensitive: false;
++        label: _("_Forward");
++        use-underline: true;
++        styles [
++          "suggested-action",
++        ]
++      }
++    }
++
++    content: Adw.PreferencesPage {
++      Adw.PreferencesGroup {
++        Adw.ComboRow direction_row {
++          title: _("_Direction");
++          use-underline: true;
++        }
++
++        Adw.ActionRow protocol_row {
++          title: _("_Protocol");
++          use-underline: true;
++
++          Adw.ToggleGroup protocol_group {
++            valign: center;
++
++            Adw.Toggle {
++              label: "TCP";
++            }
++
++            Adw.Toggle {
++              label: "UDP";
++            }
++          }
++        }
++
++        Adw.SpinRow guest_port_row {
++          title: _("_Guest Port");
++          use-underline: true;
++          numeric: true;
++          digits: 0;
++          adjustment: Adjustment {
++            lower: 1;
++            upper: 65535;
++            value: 3000;
++            step-increment: 1;
++            page-increment: 10;
++          };
++
++          [suffix]
++          MenuButton guest_port_error_button {
++            visible: false;
++            icon-name: "dialog-warning-symbolic";
++            tooltip-text: _("Show Error");
++            valign: center;
++            popover: guest_port_error_popover;
++            styles [
++              "flat",
++              "circular",
++            ]
++          }
++        }
++
++        Adw.SpinRow host_port_row {
++          title: _("_Host Port");
++          use-underline: true;
++          numeric: true;
++          digits: 0;
++          adjustment: Adjustment {
++            lower: 1;
++            upper: 65535;
++            value: 3000;
++            step-increment: 1;
++            page-increment: 10;
++          };
++
++          [suffix]
++          MenuButton host_port_error_button {
++            visible: false;
++            icon-name: "dialog-warning-symbolic";
++            tooltip-text: _("Show Error");
++            valign: center;
++            popover: host_port_error_popover;
++            styles [
++              "flat",
++              "circular",
++            ]
++          }
++        }
++      }
++    };
++  };
++}
++
++Popover guest_port_error_popover {
++  Label {
++    label: _("This port is already in use in the guest");
++    wrap: true;
++    max-width-chars: 40;
++    xalign: 0;
++    selectable: true;
++    accessible-role: alert;
++  }
++}
++
++Popover host_port_error_popover {
++  Label {
++    label: _("This port is already in use on the host");
++    wrap: true;
++    max-width-chars: 40;
++    xalign: 0;
++    selectable: true;
++    accessible-role: alert;
++  }
++}
+diff --git a/internal/components/port_forward_dialog.go b/internal/components/port_forward_dialog.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..cfe298ab1272b864d118819623f5dba595855b72
+--- /dev/null
++++ b/internal/components/port_forward_dialog.go
+@@ -0,0 +1,339 @@
++package components
++
++import (
++	"context"
++	"errors"
++	"log/slog"
++	"math"
++	"runtime"
++	"unsafe"
++
++	"codeberg.org/pojntfx/phial/assets/resources"
++	"codeberg.org/pojntfx/phial/pkg/state"
++	"codeberg.org/puregotk/puregotk/v4/adw"
++	"codeberg.org/puregotk/puregotk/v4/glib"
++	"codeberg.org/puregotk/puregotk/v4/gobject"
++	"codeberg.org/puregotk/puregotk/v4/gtk"
++	. "github.com/pojntfx/go-gettext/pkg/i18n"
++)
++
++var gTypePortForwardDialog gobject.Type
++
++type PortForwardDialog struct {
++	adw.Dialog
++
++	ctx      context.Context
++	store    *state.Store
++	log      *slog.Logger
++	onNotice func(string)
++	parent   *gtk.Widget
++
++	machineName          string
++	updatingPorts        bool
++	hostPortEdited       bool
++	guestPortTouched     bool
++	hostPortTouched      bool
++	title                *adw.WindowTitle
++	directionRow         *adw.ComboRow
++	directionFactory     *gtk.SignalListItemFactory
++	protocolGroup        *adw.ToggleGroup
++	guestPortRow         *adw.SpinRow
++	guestPortErrorButton *gtk.MenuButton
++	hostPortRow          *adw.SpinRow
++	hostPortErrorButton  *gtk.MenuButton
++	forwardButton        *gtk.Button
++
++	callbacks []interface{}
++}
++
++func NewPortForwardDialog(ctx context.Context, store *state.Store, log *slog.Logger, onNotice func(string), parent *gtk.Widget) PortForwardDialog {
++	obj := gobject.NewObject(gTypePortForwardDialog, "css-name")
++	gobject.IncreaseRef(obj.GoPointer())
++
++	var v PortForwardDialog
++	obj.Cast(&v)
++
++	dialog := (*PortForwardDialog)(unsafe.Pointer(obj.GetData(dataKeyGoInstance)))
++	dialog.ctx = ctx
++	dialog.store = store
++	dialog.log = log
++	dialog.onNotice = onNotice
++	dialog.parent = parent
++
++	dialog.directionRow.SetModel(gtk.NewStringList([]string{L("Guest to Host"), L("Host to Guest")}))
++	directionFactory, directionCallbacks := newSubtitleListFactory(func(item *gtk.ListItem, title *gtk.Label, subtitle *gtk.Label) {
++		if item.GetPosition() == 0 {
++			title.SetText(L("Guest to Host"))
++			subtitle.SetText(L("A port in the guest becomes reachable on the host."))
++
++			return
++		}
++
++		title.SetText(L("Host to Guest"))
++		subtitle.SetText(L("A port on the host becomes reachable in the guest."))
++	})
++	dialog.directionFactory = directionFactory
++	dialog.callbacks = append(dialog.callbacks, directionCallbacks...)
++	dialog.directionRow.SetListFactory(&dialog.directionFactory.ListItemFactory)
++
++	onDirectionChanged := func(gobject.Object, uintptr) {
++		if dialog.updatingPorts {
++			return
++		}
++		dialog.guestPortTouched = true
++		dialog.hostPortTouched = true
++		dialog.validate()
++	}
++	dialog.callbacks = append(dialog.callbacks, &onDirectionChanged)
++	dialog.directionRow.ConnectNotify(&onDirectionChanged)
++
++	onProtocolChanged := func(gobject.Object, uintptr) {
++		dialog.validate()
++	}
++	dialog.callbacks = append(dialog.callbacks, &onProtocolChanged)
++	dialog.protocolGroup.ConnectNotify(&onProtocolChanged)
++
++	onGuestPortChanged := func(gtk.Adjustment) {
++		if dialog.updatingPorts {
++			return
++		}
++		dialog.guestPortTouched = true
++		if !dialog.hostPortEdited {
++			dialog.updatingPorts = true
++			dialog.hostPortRow.SetValue(dialog.guestPortRow.GetValue())
++			dialog.updatingPorts = false
++		}
++		dialog.validate()
++	}
++	dialog.callbacks = append(dialog.callbacks, &onGuestPortChanged)
++	dialog.guestPortRow.GetAdjustment().ConnectValueChanged(&onGuestPortChanged)
++
++	onHostPortChanged := func(gtk.Adjustment) {
++		if dialog.updatingPorts {
++			return
++		}
++		dialog.hostPortEdited = true
++		dialog.hostPortTouched = true
++		dialog.validate()
++	}
++	dialog.callbacks = append(dialog.callbacks, &onHostPortChanged)
++	dialog.hostPortRow.GetAdjustment().ConnectValueChanged(&onHostPortChanged)
++
++	onForward := func(gtk.Button) {
++		forward := dialog.draft()
++		if err := dialog.store.AddPortForward(dialog.ctx, dialog.machineName, forward); err != nil {
++			if errors.Is(err, state.ErrHostPortUnavailable) || errors.Is(err, state.ErrGuestPortUnavailable) {
++				dialog.guestPortTouched = true
++				dialog.hostPortTouched = true
++				dialog.validate()
++
++				return
++			}
++
++			dialog.reportError(L("Could not forward port"), err)
++
++			return
++		}
++		dialog.notify(L("Port forwarded"))
++		dialog.Close()
++	}
++	dialog.callbacks = append(dialog.callbacks, &onForward)
++	dialog.forwardButton.ConnectClicked(&onForward)
++
++	return v
++}
++
++func (d *PortForwardDialog) Open(machineName string) {
++	d.machineName = machineName
++	d.Dialog.SetTitle(L("Forward a Port"))
++	d.title.SetTitle(L("Forward a Port"))
++	d.title.SetSubtitle(machineName)
++
++	var (
++		defaultPort = 3000
++		hostPort    = defaultPort
++	)
++
++	for port := defaultPort; port <= math.MaxUint16; port++ {
++		candidate := state.PortForward{
++			Protocol:  state.PortProtocolTCP,
++			Direction: state.PortDirectionGuestToHost,
++			HostPort:  port,
++			GuestPort: defaultPort,
++		}
++		if d.store.ValidatePortForward(machineName, candidate) == nil {
++			hostPort = port
++
++			break
++		}
++	}
++
++	d.updatingPorts = true
++	d.directionRow.SetSelected(0)
++	d.protocolGroup.SetActive(0)
++	d.guestPortRow.SetValue(float64(defaultPort))
++	d.hostPortRow.SetValue(float64(hostPort))
++	d.updatingPorts = false
++	d.guestPortTouched = false
++	d.hostPortTouched = false
++	d.hostPortEdited = false
++
++	d.validate()
++	d.Dialog.SetContentHeight(-1)
++	d.Present(d.parent)
++	d.guestPortRow.GrabFocus()
++}
++
++func (d *PortForwardDialog) direction() state.PortDirection {
++	if d.directionRow.GetSelected() == 1 {
++		return state.PortDirectionHostToGuest
++	}
++
++	return state.PortDirectionGuestToHost
++}
++
++func (d *PortForwardDialog) protocol() state.PortProtocol {
++	if d.protocolGroup.GetActive() == 1 {
++		return state.PortProtocolUDP
++	}
++
++	return state.PortProtocolTCP
++}
++
++func (d *PortForwardDialog) draft() state.PortForward {
++	return state.PortForward{
++		Protocol:  d.protocol(),
++		Direction: d.direction(),
++		GuestPort: int(d.guestPortRow.GetValue()),
++		HostPort:  int(d.hostPortRow.GetValue()),
++	}
++}
++
++func (d *PortForwardDialog) validate() {
++	err := d.store.ValidatePortForward(d.machineName, d.draft())
++
++	d.forwardButton.SetSensitive(err == nil)
++	d.guestPortRow.RemoveCssClass("error")
++	d.guestPortErrorButton.SetVisible(false)
++	d.hostPortRow.RemoveCssClass("error")
++	d.hostPortErrorButton.SetVisible(false)
++
++	if err == state.ErrHostPortUnavailable && !d.hostPortTouched {
++		err = nil
++	}
++	if err == state.ErrGuestPortUnavailable && !d.guestPortTouched {
++		err = nil
++	}
++
++	switch err {
++	case nil:
++	case state.ErrHostPortUnavailable:
++		d.hostPortRow.AddCssClass("error")
++		d.hostPortErrorButton.SetVisible(true)
++	case state.ErrGuestPortUnavailable:
++		d.guestPortRow.AddCssClass("error")
++		d.guestPortErrorButton.SetVisible(true)
++	}
++}
++
++func (d *PortForwardDialog) notify(message string) {
++	if d.onNotice != nil {
++		d.onNotice(message)
++	}
++}
++
++func (d *PortForwardDialog) reportError(message string, err error) {
++	d.log.Error(message, "err", err)
++	d.notify(message)
++}
++
++func init() {
++	var classInit gobject.ClassInitFunc = func(tc *gobject.TypeClass, u uintptr) {
++		typeClass := (*gtk.WidgetClass)(unsafe.Pointer(tc))
++		typeClass.SetTemplateFromResource(resources.ResourcePortForwardDialogUIPath)
++		typeClass.BindTemplateChildFull("port_forward_title", false, 0)
++		typeClass.BindTemplateChildFull("direction_row", false, 0)
++		typeClass.BindTemplateChildFull("protocol_group", false, 0)
++		typeClass.BindTemplateChildFull("guest_port_row", false, 0)
++		typeClass.BindTemplateChildFull("guest_port_error_button", false, 0)
++		typeClass.BindTemplateChildFull("host_port_row", false, 0)
++		typeClass.BindTemplateChildFull("host_port_error_button", false, 0)
++		typeClass.BindTemplateChildFull("forward_button", false, 0)
++
++		objClass := (*gobject.ObjectClass)(unsafe.Pointer(tc))
++		objClass.OverrideConstructed(func(o *gobject.Object) {
++			parentObjClass := (*gobject.ObjectClass)(unsafe.Pointer(tc.PeekParent()))
++			parentObjClass.GetConstructed()(o)
++
++			var parent adw.Dialog
++			o.Cast(&parent)
++			parent.InitTemplate()
++
++			var (
++				title                adw.WindowTitle
++				directionRow         adw.ComboRow
++				protocolGroup        adw.ToggleGroup
++				guestPortRow         adw.SpinRow
++				guestPortErrorButton gtk.MenuButton
++				hostPortRow          adw.SpinRow
++				hostPortErrorButton  gtk.MenuButton
++				forwardButton        gtk.Button
++			)
++			children := []struct {
++				name   string
++				target gobject.Ptr
++			}{
++				{name: "port_forward_title", target: &title},
++				{name: "direction_row", target: &directionRow},
++				{name: "protocol_group", target: &protocolGroup},
++				{name: "guest_port_row", target: &guestPortRow},
++				{name: "guest_port_error_button", target: &guestPortErrorButton},
++				{name: "host_port_row", target: &hostPortRow},
++				{name: "host_port_error_button", target: &hostPortErrorButton},
++				{name: "forward_button", target: &forwardButton},
++			}
++			for _, child := range children {
++				parent.Widget.GetTemplateChild(gTypePortForwardDialog, child.name).Cast(child.target)
++			}
++
++			d := &PortForwardDialog{
++				Dialog:               parent,
++				title:                &title,
++				directionRow:         &directionRow,
++				protocolGroup:        &protocolGroup,
++				guestPortRow:         &guestPortRow,
++				guestPortErrorButton: &guestPortErrorButton,
++				hostPortRow:          &hostPortRow,
++				hostPortErrorButton:  &hostPortErrorButton,
++				forwardButton:        &forwardButton,
++				callbacks:            []interface{}{},
++			}
++
++			var pinner runtime.Pinner
++			pinner.Pin(d)
++
++			var cleanupCallback glib.DestroyNotify = func(data uintptr) {
++				for _, callback := range d.callbacks {
++					if err := glib.UnrefCallback(callback); err != nil {
++						d.log.Error("Could not unref callback", "err", err)
++					}
++				}
++				pinner.Unpin()
++			}
++			o.SetDataFull(dataKeyGoInstance, uintptr(unsafe.Pointer(d)), &cleanupCallback)
++		})
++	}
++
++	var instanceInit gobject.InstanceInitFunc = func(ti *gobject.TypeInstance, tc *gobject.TypeClass) {}
++	var parentQuery gobject.TypeQuery
++	gobject.NewTypeQuery(adw.DialogGLibType(), &parentQuery)
++	gTypePortForwardDialog = gobject.TypeRegisterStaticSimple(
++		parentQuery.Type,
++		"PhialPortForwardDialog",
++		parentQuery.ClassSize,
++		&classInit,
++		parentQuery.InstanceSize,
++		&instanceInit,
++		0,
++	)
++}
+
