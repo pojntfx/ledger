@@ -1,0 +1,285 @@
+From 2ca0794ad85f7daddbc8f2d063e15dd5800e4c76 Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Sat, 02 Jan 2027 01:34:40 +0100
+Subject: [PATCH] feat: Add store updates for shared folders and port forwards
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/pkg/state/access.go b/pkg/state/access.go
+index f4fc7d03bf5872ab95f39af7061acd9e4cdbc4c4..919d7554a0951b8917c8b88a89fa8c08a31d58dc 100644
+--- a/pkg/state/access.go
++++ b/pkg/state/access.go
+@@ -131,11 +131,11 @@ func (s *Store) GuestApplications() []GuestApplication {
+ 	return slices.Clone(guestApplications)
+ }
+ 
+-func (s *Store) ValidatePortForward(id string, forward PortForward) error {
++func (s *Store) ValidatePortForward(id string, forward PortForward, except ...PortForward) error {
+ 	s.mu.Lock()
+ 	defer s.mu.Unlock()
+ 
+-	return s.validatePortForward(id, normalizePortForward(forward))
++	return s.validatePortForward(id, normalizePortForward(forward), except...)
+ }
+ 
+ func (s *Store) AddPortForward(ctx context.Context, id string, forward PortForward) error {
+@@ -192,6 +192,46 @@
+ 	return ErrCouldNotFindPortForward
+ }
+ 
++func (s *Store) UpdatePortForward(ctx context.Context, id string, original PortForward, forward PortForward) error {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++
++	entry, info, err := s.accessMachine(id)
++	if err != nil {
++		return err
++	}
++	if !info.Access.AddPortForward {
++		return ErrCouldNotAddPortForward
++	}
++
++	original = normalizePortForward(original)
++	index := -1
++	for i, current := range entry.portForwards {
++		if current.Protocol == original.Protocol &&
++			current.Direction == original.Direction &&
++			current.HostPort == original.HostPort &&
++			current.GuestPort == original.GuestPort {
++			index = i
++
++			break
++		}
++	}
++	if index == -1 {
++		return ErrCouldNotFindPortForward
++	}
++	existing := entry.portForwards[index]
++	forward = normalizePortForward(forward)
++	forward.State = PortForwardStateManual
++	if err := s.validatePortForward(id, forward, existing); err != nil {
++		return err
++	}
++
++	entry.portForwards[index] = forward
++	entry.config.PortForwards = slices.Clone(entry.portForwards)
++
++	return s.onChange(ctx)
++}
++
+ func normalizePortForward(forward PortForward) PortForward {
+ 	forward.Protocol = PortProtocol(strings.ToLower(strings.TrimSpace(string(forward.Protocol))))
+ 
+@@ -229,7 +269,7 @@ func validPortDirection(direction PortDirection) bool {
+ 	return direction == PortDirectionGuestToHost || direction == PortDirectionHostToGuest
+ }
+ 
+-func (s *Store) validatePortForward(id string, forward PortForward) error {
++func (s *Store) validatePortForward(id string, forward PortForward, except ...PortForward) error {
+ 	if _, ok := s.machines[id]; !ok {
+ 		return ErrCouldNotFindMachine
+ 	}
+@@ -242,11 +282,11 @@ 	}
+ 
+ 	switch forward.Direction {
+ 	case PortDirectionGuestToHost:
+-		if s.hostBindPortBusy(forward.Protocol, forward.HostPort) {
++		if s.hostBindPortBusy(forward.Protocol, forward.HostPort, except...) {
+ 			return ErrHostPortUnavailable
+ 		}
+ 	case PortDirectionHostToGuest:
+-		if s.guestBindPortBusy(id, forward.Protocol, forward.GuestPort) {
++		if s.guestBindPortBusy(id, forward.Protocol, forward.GuestPort, except...) {
+ 			return ErrGuestPortUnavailable
+ 		}
+ 	}
+@@ -254,13 +294,16 @@
+ 	return nil
+ }
+ 
+-func (s *Store) hostBindPortBusy(protocol PortProtocol, hostPort int) bool {
++func (s *Store) hostBindPortBusy(protocol PortProtocol, hostPort int, except ...PortForward) bool {
+ 	if slices.Contains(hostBusyPorts, hostPort) {
+ 		return true
+ 	}
+ 
+ 	for _, entry := range s.machines {
+ 		for _, forward := range entry.portForwards {
++			if len(except) > 0 && forward == except[0] {
++				continue
++			}
+ 			if forward.Direction == PortDirectionGuestToHost && forward.Protocol == protocol && forward.HostPort == hostPort {
+ 				return true
+ 			}
+@@ -270,7 +313,7 @@
+ 	return false
+ }
+ 
+-func (s *Store) guestBindPortBusy(id string, protocol PortProtocol, guestPort int) bool {
++func (s *Store) guestBindPortBusy(id string, protocol PortProtocol, guestPort int, except ...PortForward) bool {
+ 	for _, listener := range guestListeningPorts {
+ 		if listener.Protocol == protocol && listener.GuestPort == guestPort {
+ 			return true
+@@ -282,6 +325,9 @@ 	if !ok {
+ 		return false
+ 	}
+ 	for _, forward := range entry.portForwards {
++		if len(except) > 0 && forward == except[0] {
++			continue
++		}
+ 		if forward.Direction == PortDirectionHostToGuest && forward.Protocol == protocol && forward.GuestPort == guestPort {
+ 			return true
+ 		}
+@@ -398,6 +444,48 @@ 		return s.onChange(ctx)
+ 	}
+ 
+ 	return ErrCouldNotFindShare
++}
++
++func (s *Store) UpdateShare(ctx context.Context, id string, mount string, share SharedFolder) error {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++
++	entry, info, err := s.accessMachine(id)
++	if err != nil {
++		return err
++	}
++	if !info.Access.AddShare {
++		return ErrCouldNotAddShare
++	}
++
++	mount = strings.TrimSpace(mount)
++	share.HostPath = strings.TrimSpace(share.HostPath)
++	share.Mount = strings.TrimSpace(share.Mount)
++	if share.HostPath == "" || share.Mount == "" {
++		return ErrCouldNotAddShare
++	}
++
++	index := -1
++	for i, current := range entry.shares {
++		if current.Mount == mount {
++			index = i
++
++			break
++		}
++	}
++	if index == -1 {
++		return ErrCouldNotFindShare
++	}
++	for i, current := range entry.shares {
++		if i != index && current.Mount == share.Mount {
++			return ErrCouldNotAddShare
++		}
++	}
++
++	entry.shares[index] = share
++	entry.config.Shares = slices.Clone(entry.shares)
++
++	return s.onChange(ctx)
+ }
+ 
+ func (s *Store) AddUSBDevice(ctx context.Context, id string, device USBDevice) error {
+diff --git a/pkg/state/access_test.go b/pkg/state/access_test.go
+index e3316376313c773ba65f66c27cd7c56503156a75..cec92f7bde485f272676516be374da6d18630800 100644
+--- a/pkg/state/access_test.go
++++ b/pkg/state/access_test.go
+@@ -264,6 +264,98 @@ 	require.Empty(t, autoForwards())
+ 	require.Equal(t, manual, machineInfoNamed(t, s, "m1").PortForwards[0])
+ }
+ 
++func TestStoreUpdateShare(t *testing.T) {
++	s := newTestingStore(t, func(_ context.Context) (bool, error) { return false, nil })
++	require.NoError(t, s.AddMachine(t.Context(), MachineConfig{Name: "m1"}))
++
++	a := SharedFolder{HostPath: "/home/u/a", Mount: "/mnt/a"}
++	b := SharedFolder{HostPath: "/home/u/b", Mount: "/mnt/b", ReadOnly: true}
++	require.NoError(t, s.AddShare(t.Context(), "m1", a))
++	require.NoError(t, s.AddShare(t.Context(), "m1", b))
++
++	updatedA := SharedFolder{HostPath: "/home/u/a2", Mount: "/mnt/a2", ReadOnly: true}
++	require.NoError(t, s.UpdateShare(t.Context(), "m1", " /mnt/a ", updatedA))
++	require.Equal(t, []SharedFolder{updatedA, b}, machineInfoNamed(t, s, "m1").Shares)
++
++	duplicate := updatedA
++	duplicate.Mount = b.Mount
++	require.ErrorIs(t, s.UpdateShare(t.Context(), "m1", "/mnt/a2", duplicate), ErrCouldNotAddShare)
++	require.Equal(t, []SharedFolder{updatedA, b}, machineInfoNamed(t, s, "m1").Shares)
++
++	require.ErrorIs(t, s.UpdateShare(t.Context(), "m1", "/mnt/a2", SharedFolder{Mount: "/mnt/x"}), ErrCouldNotAddShare)
++	require.ErrorIs(t, s.UpdateShare(t.Context(), "m1", "/missing", a), ErrCouldNotFindShare)
++}
++
++func TestStoreUpdatePortForward(t *testing.T) {
++	s := newTestingStore(t, func(_ context.Context) (bool, error) { return false, nil })
++	addInstalledTestingMachine(t, s, "m1")
++
++	f1 := PortForward{Protocol: PortProtocolTCP, Direction: PortDirectionGuestToHost, HostPort: 8080, GuestPort: 80}
++	f2 := PortForward{Protocol: PortProtocolTCP, Direction: PortDirectionGuestToHost, HostPort: 8081, GuestPort: 81, State: PortForwardStateManual}
++	require.NoError(t, s.AddPortForward(t.Context(), "m1", f1))
++	require.NoError(t, s.AddPortForward(t.Context(), "m1", f2))
++
++	next := PortForward{Protocol: PortProtocolTCP, Direction: PortDirectionGuestToHost, HostPort: 8080, GuestPort: 8081, State: PortForwardStateManual}
++	nextInput := next
++	nextInput.State = PortForwardStateUnavailable
++	require.NoError(t, s.UpdatePortForward(t.Context(), "m1", f1, nextInput))
++	require.Equal(t, []PortForward{next, f2}, machineInfoNamed(t, s, "m1").PortForwards)
++
++	taken := next
++	taken.HostPort = f2.HostPort
++	require.ErrorIs(t, s.UpdatePortForward(t.Context(), "m1", next, taken), ErrHostPortUnavailable)
++	require.Equal(t, []PortForward{next, f2}, machineInfoNamed(t, s, "m1").PortForwards)
++
++	busyHost := next
++	busyHost.HostPort = 3000
++	require.ErrorIs(t, s.UpdatePortForward(t.Context(), "m1", next, busyHost), ErrHostPortUnavailable)
++
++	busyGuest := next
++	busyGuest.Direction = PortDirectionHostToGuest
++	busyGuest.GuestPort = 3000
++	require.ErrorIs(t, s.UpdatePortForward(t.Context(), "m1", next, busyGuest), ErrGuestPortUnavailable)
++
++	require.ErrorIs(t, s.UpdatePortForward(t.Context(), "m1", f1, next), ErrCouldNotFindPortForward)
++
++}
++
++func TestStoreUpdateAutoPortForwardConvertsToManual(t *testing.T) {
++	s := newTestingStore(t, func(_ context.Context) (bool, error) { return false, nil })
++	addInstalledTestingMachine(t, s, "m1")
++
++	require.NoError(t, s.SetPortAutoForward(t.Context(), "m1", true))
++	startTestingMachine(t, s, "m1")
++
++	var unavailable, healthy *PortForward
++	for i := range machineInfoNamed(t, s, "m1").PortForwards {
++		forward := machineInfoNamed(t, s, "m1").PortForwards[i]
++		if forward.State == PortForwardStateManual {
++			continue
++		}
++		if forward.GuestPort == 3000 {
++			unavailable = &forward
++		} else if forward.GuestPort == 8000 {
++			healthy = &forward
++		}
++	}
++	require.NotNil(t, unavailable)
++	require.NotNil(t, healthy)
++
++	require.ErrorIs(t, s.UpdatePortForward(t.Context(), "m1", *unavailable, *unavailable), ErrHostPortUnavailable)
++
++	fixedUnavailable := PortForward{Protocol: unavailable.Protocol, Direction: PortDirectionGuestToHost, HostPort: 3010, GuestPort: unavailable.GuestPort, State: PortForwardStateManual}
++	require.NoError(t, s.UpdatePortForward(t.Context(), "m1", *unavailable, fixedUnavailable))
++
++	manualHealthy := *healthy
++	manualHealthy.HostPort = 8010
++	require.NoError(t, s.UpdatePortForward(t.Context(), "m1", *healthy, manualHealthy))
++
++	expectedManual := manualHealthy
++	expectedManual.State = PortForwardStateManual
++	expectedRemaining := PortForward{Protocol: PortProtocolUDP, Direction: PortDirectionGuestToHost, HostPort: 5353, GuestPort: 5353, State: PortForwardStateAutomatic}
++	require.Equal(t, []PortForward{fixedUnavailable, expectedManual, expectedRemaining}, machineInfoNamed(t, s, "m1").PortForwards)
++}
++
+ func TestStoreGuestApplications(t *testing.T) {
+ 	s := newTestingStore(t, func(_ context.Context) (bool, error) { return false, nil })
+ 
+
