@@ -1,0 +1,139 @@
+From fbcaeb167fe69f471fac7ffadc69807feaf79dd2 Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Sat, 02 Jan 2027 13:04:28 +0100
+Subject: [PATCH] feat: Allow editing shared folders on the machine page
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/internal/components/machine_page.go b/internal/components/machine_page.go
+index bcfa7893e7023df85ac621b6f3f3b3a294a6437f..b8e52cfbb741a6c9b2296821e214c0367df2fd28 100644
+--- a/internal/components/machine_page.go
++++ b/internal/components/machine_page.go
+@@ -105,6 +105,7 @@ 	OnRemoteDesktop         func(name string)
+ 	OnSerialConsole         func(name string)
+ 	OnSSH                   func(name string)
+ 	OnShareFolder           func(name string)
++	OnEditShare             func(name string, share state.SharedFolder)
+ 	OnAddUSB                func(name string)
+ 	OnAddPortForward        func(name string)
+ 	OnEditPortForward       func(name string, forward state.PortForward)
+@@ -436,15 +437,23 @@ 		if share.ReadOnly {
+ 			subtitle = L("Read-only") + ", " + subtitle
+ 		}
+ 		share := share
++		onRemove := func() {
++			if p.actions.OnRemoveShare != nil {
++				p.actions.OnRemoveShare(p.machineName, mount)
++			}
++		}
+ 		rows = append(rows, machineAccessRow{
+-			title:         share.HostPath,
+-			subtitle:      subtitle,
+-			removeTooltip: L("Stop Sharing..."),
+-			sensitive:     removable,
+-			onRemove: func() {
+-				if p.actions.OnRemoveShare != nil {
+-					p.actions.OnRemoveShare(p.machineName, mount)
+-				}
++			title:       share.HostPath,
++			subtitle:    subtitle,
++			sensitive:   removable,
++			menuTooltip: L("Share Menu"),
++			menuActions: []machineRowMenuAction{
++				{label: L("_Edit Shared Folder..."), activate: func() {
++					if p.actions.OnEditShare != nil {
++						p.actions.OnEditShare(p.machineName, share)
++					}
++				}},
++				{label: L("_Stop Sharing..."), activate: onRemove},
+ 			},
+ 		})
+ 	}
+diff --git a/internal/components/main_window.go b/internal/components/main_window.go
+index d5d4db9ce2d128ebd9e852665e96fd12e9159189..3fdba10fb5ad4b0beb3732776bbcc27c3574e08d 100644
+--- a/internal/components/main_window.go
++++ b/internal/components/main_window.go
+@@ -863,6 +863,9 @@ 					},
+ 					OnShareFolder: func(name string) {
+ 						w.shareFolderDialog.Open(name)
+ 					},
++					OnEditShare: func(name string, share state.SharedFolder) {
++						w.shareFolderDialog.OpenEdit(name, share)
++					},
+ 					OnAddUSB: func(name string) {
+ 						w.usbDialog.Open(name, &w.ApplicationWindow.Widget)
+ 					},
+diff --git a/internal/components/share_folder_dialog.go b/internal/components/share_folder_dialog.go
+index 5382a35b3734091290a0f3b9702f4ab8e70c111f..6ece8af2da65d1e1f9c6d4551b7ab61bf68df9aa 100644
+--- a/internal/components/share_folder_dialog.go
++++ b/internal/components/share_folder_dialog.go
+@@ -29,6 +29,7 @@ 	onNotice func(string)
+ 	parent   *gtk.Widget
+ 
+ 	machineName        string
++	originalMount      string
+ 	hostPath           string
+ 	title              *adw.WindowTitle
+ 	hostFolderRow      *adw.ActionRow
+@@ -79,7 +80,13 @@ 			HostPath: dialog.hostPath,
+ 			Mount:    dialog.mountRow.GetText(),
+ 			ReadOnly: dialog.readOnlyRow.GetActive(),
+ 		}
+-		if err := dialog.store.AddShare(dialog.ctx, dialog.machineName, share); err != nil {
++		var err error
++		if dialog.originalMount != "" {
++			err = dialog.store.UpdateShare(dialog.ctx, dialog.machineName, dialog.originalMount, share)
++		} else {
++			err = dialog.store.AddShare(dialog.ctx, dialog.machineName, share)
++		}
++		if err != nil {
+ 			if errors.Is(err, state.ErrCouldNotAddShare) {
+ 				dialog.mountRow.AddCssClass("error")
+ 				dialog.mountErrorButton.SetVisible(true)
+@@ -91,7 +98,11 @@ 			dialog.reportError(L("Could not share folder"), err)
+ 
+ 			return
+ 		}
+-		dialog.notify(L("Folder shared"))
++		if dialog.originalMount != "" {
++			dialog.notify(L("Folder share updated"))
++		} else {
++			dialog.notify(L("Folder shared"))
++		}
+ 		dialog.Close()
+ 	}
+ 	dialog.callbacks = append(dialog.callbacks, &onShare)
+@@ -102,6 +113,8 @@ }
+ 
+ func (d *ShareFolderDialog) Open(machineName string) {
+ 	d.machineName = machineName
++	d.originalMount = ""
++	d.shareButton.SetLabel(L("_Share"))
+ 	d.hostPath = ""
+ 	d.Dialog.SetTitle(L("Share a Folder"))
+ 	d.title.SetTitle(L("Share a Folder"))
+@@ -113,6 +126,23 @@ 	d.validate()
+ 	d.Dialog.SetContentHeight(-1)
+ 	d.Present(d.parent)
+ 	d.chooseFolderButton.GrabFocus()
++}
++
++func (d *ShareFolderDialog) OpenEdit(machineName string, share state.SharedFolder) {
++	d.machineName = machineName
++	d.originalMount = share.Mount
++	d.Dialog.SetTitle(L("Edit Shared Folder"))
++	d.title.SetTitle(L("Edit Shared Folder"))
++	d.title.SetSubtitle(machineName)
++	d.shareButton.SetLabel(L("_Save"))
++	d.hostPath = share.HostPath
++	d.hostFolderRow.SetSubtitle(share.HostPath)
++	d.mountRow.SetText(share.Mount)
++	d.readOnlyRow.SetActive(share.ReadOnly)
++	d.validate()
++	d.Dialog.SetContentHeight(-1)
++	d.Present(d.parent)
++	d.mountRow.GrabFocus()
+ }
+ 
+ func (d *ShareFolderDialog) validate() {
+
