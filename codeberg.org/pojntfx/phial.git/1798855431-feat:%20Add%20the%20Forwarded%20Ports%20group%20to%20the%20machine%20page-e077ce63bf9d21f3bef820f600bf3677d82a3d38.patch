@@ -1,0 +1,408 @@
+From e077ce63bf9d21f3bef820f600bf3677d82a3d38 Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Sat, 02 Jan 2027 03:03:51 +0100
+Subject: [PATCH] feat: Add the Forwarded Ports group to the machine page
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/assets/resources/machine-page.blp b/assets/resources/machine-page.blp
+index 49fde8dd9930bc6026ca141dd9027a66ffa93d1a..8a2e6124f6252a57a9ee6fa6e558cda57a57621a 100644
+--- a/assets/resources/machine-page.blp
++++ b/assets/resources/machine-page.blp
+@@ -384,6 +384,10 @@
+           Adw.PreferencesGroup usb_group {
+             title: _("USB Devices and Ports");
+           }
++
++          Adw.PreferencesGroup forwarded_ports_group {
++            title: _("Forwarded Ports");
++          }
+         };
+       };
+     };
+diff --git a/internal/components/machine_page.go b/internal/components/machine_page.go
+index 6fb451784dfedb516607a86c5b1f51c9ea0a4539..86a69ba6ec22d42f6cab9048368ac44e3943fdee 100644
+--- a/internal/components/machine_page.go
++++ b/internal/components/machine_page.go
+@@ -54,11 +54,15 @@ }
+ 
+ type machineAccessRow struct {
+ 	title         string
++	failed        bool
+ 	subtitle      string
+ 	startIcon     string
+ 	removeTooltip string
+ 	sensitive     bool
++	switchActive  bool
++	onEdit        func()
+ 	onActivate    func()
++	onToggle      func(bool)
+ 	onRemove      func()
+ }
+ 
+@@ -67,8 +71,6 @@ 	gobject.Object
+ 
+ 	machineAccessRow
+ }
+-
+-var destroyMachineAccessModel glib.DestroyNotify = func(uintptr) {}
+ 
+ func newMachineAccessRowItem(row machineAccessRow) machineAccessRowItem {
+ 	obj := gobject.NewObjectWithProperties(gTypeMachineAccessRowItem, 0, nil, nil)
+@@ -88,21 +90,24 @@ 	item.Unref()
+ }
+ 
+ type MachinePageActions struct {
+-	OnInstall           func(name string)
+-	OnCancelInstall     func(name string)
+-	OnStart             func(name string)
+-	OnStop              func(name string)
+-	OnGuestApplications func(name string)
+-	OnRemoteDesktop     func(name string)
+-	OnSerialConsole     func(name string)
+-	OnSSH               func(name string)
+-	OnShareFolder       func(name string)
+-	OnAddUSB            func(name string)
+-	OnRemoveShare       func(name string, mount string)
+-	OnRemoveUSBDevice   func(name string, id string)
+-	OnRemoveUSBPort     func(name string, address string, port string)
+-	OnViewGrants        func(name string)
+-	GrantCount          func(name string) int
++	OnInstall               func(name string)
++	OnCancelInstall         func(name string)
++	OnStart                 func(name string)
++	OnStop                  func(name string)
++	OnGuestApplications     func(name string)
++	OnRemoteDesktop         func(name string)
++	OnSerialConsole         func(name string)
++	OnSSH                   func(name string)
++	OnShareFolder           func(name string)
++	OnAddUSB                func(name string)
++	OnAddPortForward        func(name string)
++	OnTogglePortAutoForward func(name string, enabled bool)
++	OnRemovePortForward     func(name string, forward state.PortForward)
++	OnRemoveShare           func(name string, mount string)
++	OnRemoveUSBDevice       func(name string, id string)
++	OnRemoveUSBPort         func(name string, address string, port string)
++	OnViewGrants            func(name string)
++	GrantCount              func(name string) int
+ }
+ 
+ type MachinePage struct {
+@@ -141,18 +146,21 @@ 	installGroup         *adw.PreferencesGroup
+ 	installStepModel     *gio.ListStore
+ 	sharedFoldersModel   *gio.ListStore
+ 	usbModel             *gio.ListStore
++	portsModel           *gio.ListStore
+ 
+ 	guestApplicationsRow *adw.ActionRow
+ 	remoteDesktopRow     *adw.ActionRow
+ 	serialConsoleRow     *adw.ActionRow
+ 	sshRow               *adw.ActionRow
+ 
+-	viewGrantsRow      *adw.ActionRow
+-	sharedFoldersGroup *adw.PreferencesGroup
+-	usbGroup           *adw.PreferencesGroup
++	viewGrantsRow       *adw.ActionRow
++	sharedFoldersGroup  *adw.PreferencesGroup
++	usbGroup            *adw.PreferencesGroup
++	forwardedPortsGroup *adw.PreferencesGroup
+ 
+-	callbacks       []interface{}
+-	accessCallbacks []interface{}
++	callbacks        []interface{}
++	accessCallbacks  []interface{}
++	refreshingAccess bool
+ }
+ 
+ func NewMachinePage(info state.MachineInfo, machinesFolder string, window *gtk.Window, log *slog.Logger, actions MachinePageActions) MachinePage {
+@@ -385,8 +393,14 @@ 	}
+ }
+ 
+ func (p *MachinePage) refreshAccess(info state.MachineInfo) {
++	p.refreshingAccess = true
++	defer func() {
++		p.refreshingAccess = false
++	}()
++
+ 	p.sharedFoldersModel.RemoveAll()
+ 	p.usbModel.RemoveAll()
++	p.portsModel.RemoveAll()
+ 
+ 	for _, callback := range p.accessCallbacks {
+ 		if err := glib.UnrefCallback(callback); err != nil {
+@@ -403,6 +417,7 @@ 	p.sshRow.SetSensitive(actions.OpenSSH)
+ 
+ 	p.refreshSharedFolders(info.Shares, actions.AddShare, actions.RemoveShare)
+ 	p.refreshUSB(info.Devices, info.Ports, actions.AddUSBDevice || actions.AddUSBPort, actions.RemoveUSBDevice, actions.RemoveUSBPort)
++	p.refreshPorts(info, actions.AddPortForward, actions.RemovePortForward)
+ }
+ 
+ func (p *MachinePage) refreshSharedFolders(shares []state.SharedFolder, addable bool, removable bool) {
+@@ -413,6 +428,7 @@ 		subtitle := share.Mount
+ 		if share.ReadOnly {
+ 			subtitle = L("Read-only") + ", " + subtitle
+ 		}
++		share := share
+ 		rows = append(rows, machineAccessRow{
+ 			title:         share.HostPath,
+ 			subtitle:      subtitle,
+@@ -497,9 +513,69 @@ 		},
+ 	})
+ }
+ 
++func (p *MachinePage) refreshPorts(info state.MachineInfo, addable bool, removable bool) {
++	rows := make([]machineAccessRow, 0, len(info.PortForwards)+1)
++	rows = append(rows, machineAccessRow{
++		title:        L("_Automatic Guest-to-Host Forwarding"),
++		subtitle:     L("Guest ports will automatically be reachable on the host"),
++		sensitive:    addable,
++		switchActive: info.PortAutoForward,
++		onToggle: func(enabled bool) {
++			if p.actions.OnTogglePortAutoForward != nil {
++				p.actions.OnTogglePortAutoForward(p.machineName, enabled)
++			}
++		},
++	})
++
++	for _, forward := range info.PortForwards {
++		direction := L("Guest to Host")
++		if forward.Direction == state.PortDirectionHostToGuest {
++			direction = L("Host to Guest")
++		}
++		if forward.State == state.PortForwardStateAutomatic {
++			direction += ", " + L("automatic")
++		}
++		failed := forward.State == state.PortForwardStateUnavailable
++		if failed {
++			direction = fmt.Sprintf(L("Host port %d is already in use on this host"), forward.HostPort)
++		}
++		rows = append(rows, machineAccessRow{
++			title:         fmt.Sprintf("%s %d:%d", strings.ToUpper(string(forward.Protocol)), forward.HostPort, forward.GuestPort),
++			subtitle:      direction,
++			failed:        failed,
++			removeTooltip: L("Stop Forwarding..."),
++			sensitive:     removable,
++			onRemove: func() {
++				if p.actions.OnRemovePortForward != nil {
++					p.actions.OnRemovePortForward(p.machineName, forward)
++				}
++			},
++		})
++	}
++
++	items := append([]machineAccessRow{}, rows...)
++	if len(info.PortForwards) == 0 {
++		items = append(items, machineAccessRow{title: L("No Forwarded Ports")})
++	}
++	items = append(items, machineAccessRow{
++		title:     L("Forward a _Port..."),
++		startIcon: "list-add-symbolic",
++		sensitive: addable,
++		onActivate: func() {
++			if p.actions.OnAddPortForward != nil {
++				p.actions.OnAddPortForward(p.machineName)
++			}
++		},
++	})
++	for _, item := range items {
++		appendMachineAccessRowItem(p.portsModel, newMachineAccessRowItem(item))
++	}
++}
++
+ func (p *MachinePage) buildAccessModels() {
+ 	p.sharedFoldersModel = gio.NewListStore(gTypeMachineAccessRowItem)
+ 	p.usbModel = gio.NewListStore(gTypeMachineAccessRowItem)
++	p.portsModel = gio.NewListStore(gTypeMachineAccessRowItem)
+ 
+ 	createRow := gtk.ListBoxCreateWidgetFunc(p.createMachineAccessRow)
+ 	var destroyModel glib.DestroyNotify = func(uintptr) {}
+@@ -507,6 +583,7 @@ 	p.callbacks = append(p.callbacks, &createRow, &destroyModel)
+ 
+ 	p.sharedFoldersGroup.BindModel(p.sharedFoldersModel, &createRow, 0, &destroyModel)
+ 	p.usbGroup.BindModel(p.usbModel, &createRow, 0, &destroyModel)
++	p.forwardedPortsGroup.BindModel(p.portsModel, &createRow, 0, &destroyModel)
+ }
+ 
+ func (p *MachinePage) refreshMachineAccessGroup(model *gio.ListStore, rows []machineAccessRow, emptyTitle string, addRow machineAccessRow) {
+@@ -519,10 +596,35 @@ 	}
+ 	appendMachineAccessRowItem(model, newMachineAccessRowItem(addRow))
+ }
+ 
+-func (p *MachinePage) createMachineAccessRow(itemPtr uintptr, _ uintptr) uintptr {
++func (p *MachinePage) createMachineAccessRow(itemPtr, _ uintptr) uintptr {
+ 	obj := gobject.ObjectNewFromInternalPtr(itemPtr)
+ 	item := (*machineAccessRowItem)(unsafe.Pointer(obj.GetData(dataKeyGoInstance)))
+ 
++	if item.onToggle != nil {
++		row := adw.NewSwitchRow()
++		row.SetTitle(item.title)
++		row.SetUseUnderline(true)
++		row.SetSubtitle(item.subtitle)
++		row.SetActive(item.switchActive)
++		row.SetSensitive(item.sensitive)
++
++		onNotify := func() {
++			if p.refreshingAccess {
++				return
++			}
++			active := row.GetActive()
++			if active == item.switchActive {
++				return
++			}
++			item.switchActive = active
++			item.onToggle(active)
++		}
++		p.accessCallbacks = append(p.accessCallbacks, &onNotify)
++		row.Object.ConnectSignal("notify::active", &onNotify)
++
++		return row.GoPointer()
++	}
++
+ 	if item.onActivate != nil {
+ 		row := adw.NewButtonRow()
+ 		row.SetTitle(item.title)
+@@ -553,6 +655,10 @@ 	row.SetUseMarkup(false)
+ 	row.SetSubtitleSelectable(true)
+ 	row.SetTitle(item.title)
+ 	row.SetSubtitle(item.subtitle)
++	if item.failed {
++		row.AddCssClass("phial-step-failed")
++		row.AddPrefix(&gtk.NewImageFromIconName("dialog-error-symbolic").Widget)
++	}
+ 
+ 	button := gtk.NewButton()
+ 	button.SetIconName("user-trash-symbolic")
+@@ -948,6 +1054,7 @@ 		typeClass.BindTemplateChildFull("ssh_row", false, 0)
+ 		typeClass.BindTemplateChildFull("view_grants_row", false, 0)
+ 		typeClass.BindTemplateChildFull("shared_folders_group", false, 0)
+ 		typeClass.BindTemplateChildFull("usb_group", false, 0)
++		typeClass.BindTemplateChildFull("forwarded_ports_group", false, 0)
+ 
+ 		objClass := (*gobject.ObjectClass)(unsafe.Pointer(tc))
+ 
+@@ -990,6 +1097,7 @@ 				sshRow               adw.ActionRow
+ 				viewGrantsRow        adw.ActionRow
+ 				sharedFoldersGroup   adw.PreferencesGroup
+ 				usbGroup             adw.PreferencesGroup
++				forwardedPortsGroup  adw.PreferencesGroup
+ 			)
+ 
+ 			parent.Widget.GetTemplateChild(
+@@ -1108,6 +1216,10 @@ 			parent.Widget.GetTemplateChild(
+ 				gTypeMachinePage,
+ 				"usb_group",
+ 			).Cast(&usbGroup)
++			parent.Widget.GetTemplateChild(
++				gTypeMachinePage,
++				"forwarded_ports_group",
++			).Cast(&forwardedPortsGroup)
+ 
+ 			p := &MachinePage{
+ 				NavigationPage: parent,
+@@ -1141,11 +1253,11 @@ 				serialConsoleRow:     &serialConsoleRow,
+ 				sshRow:               &sshRow,
+ 				viewGrantsRow:        &viewGrantsRow,
+ 
+-				sharedFoldersGroup: &sharedFoldersGroup,
+-				usbGroup:           &usbGroup,
++				sharedFoldersGroup:  &sharedFoldersGroup,
++				usbGroup:            &usbGroup,
++				forwardedPortsGroup: &forwardedPortsGroup,
+ 
+-				callbacks:       []interface{}{},
+-				accessCallbacks: []interface{}{},
++				callbacks: []interface{}{},
+ 			}
+ 
+ 			var pinner runtime.Pinner
+@@ -1158,19 +1270,14 @@ 						p.log.Error("Could not unref callback", "err", err)
+ 					}
+ 				}
+ 
+-				for _, callback := range p.accessCallbacks {
+-					if err := glib.UnrefCallback(callback); err != nil {
+-						p.log.Error("Could not unref callback", "err", err)
++				for _, model := range []*gio.ListStore{p.sharedFoldersModel, p.usbModel, p.portsModel} {
++					if model != nil {
++						model.Unref()
+ 					}
+ 				}
+ 
+ 				if p.installStepModel != nil {
+ 					p.installStepModel.Unref()
+-				}
+-				for _, model := range []*gio.ListStore{p.sharedFoldersModel, p.usbModel} {
+-					if model != nil {
+-						model.Unref()
+-					}
+ 				}
+ 
+ 				pinner.Unpin()
+diff --git a/internal/components/main_window.go b/internal/components/main_window.go
+index 514448a1b0b23a961356862827ccb1e27ed7ad74..34cf07ea103e3bdb01f69f9b606776c44552ab42 100644
+--- a/internal/components/main_window.go
++++ b/internal/components/main_window.go
+@@ -102,6 +102,7 @@ 	sshDialog               *SSHDialog
+ 	guestApplicationsDialog *GuestApplicationsDialog
+ 	shareFolderDialog       *ShareFolderDialog
+ 	usbDialog               *USBDialog
++	portForwardDialog       *PortForwardDialog
+ 
+ 	grantsBackButton   *gtk.Button
+ 	grantsBackPage     string
+@@ -396,6 +397,9 @@
+ 	usbDialog := NewUSBDialog(window.ctx, window.store, window.log, window.toast)
+ 	window.usbDialog = (*USBDialog)(unsafe.Pointer(usbDialog.Widget.GetData(dataKeyGoInstance)))
+ 
++	portForwardDialog := NewPortForwardDialog(window.ctx, window.store, window.log, window.toast, &window.ApplicationWindow.Widget)
++	window.portForwardDialog = (*PortForwardDialog)(unsafe.Pointer(portForwardDialog.Widget.GetData(dataKeyGoInstance)))
++
+ 	createMachineAction := gio.NewSimpleAction("newMachine", nil)
+ 	onCreateMachine := func(gio.SimpleAction, uintptr) {
+ 		window.createMachineDialog.Refresh()
+@@ -648,6 +652,24 @@ 		},
+ 	)
+ }
+ 
++func (w *MainWindow) confirmRemovePortForward(name string, forward state.PortForward) {
++	body := fmt.Sprintf(L("This stops forwarding host port %d to guest port %d in %s."), forward.HostPort, forward.GuestPort, name)
++	if forward.Direction == state.PortDirectionGuestToHost {
++		body = fmt.Sprintf(L("This stops forwarding guest port %d in %s to host port %d."), forward.GuestPort, name, forward.HostPort)
++	}
++
++	w.confirmRemoval(
++		L("Stop Forwarding Port?"),
++		body,
++		L("_Stop Forwarding"),
++		L("Could not stop port forwarding"),
++		L("Port forwarding stopped"),
++		func() error {
++			return w.store.RemovePortForward(w.ctx, name, forward)
++		},
++	)
++}
++
+ func (w *MainWindow) confirmRemoval(title string, body string, verb string, errorMessage string, successMessage string, remove func() error) {
+ 	dialog := adw.NewAlertDialog(title, body)
+ 	dialog.SetBodyUseMarkup(false)
+@@ -843,6 +865,18 @@ 						w.shareFolderDialog.Open(name)
+ 					},
+ 					OnAddUSB: func(name string) {
+ 						w.usbDialog.Open(name, &w.ApplicationWindow.Widget)
++					},
++					OnAddPortForward: func(name string) {
++						w.portForwardDialog.Open(name)
++					},
++					OnTogglePortAutoForward: func(name string, enabled bool) {
++						if err := w.store.SetPortAutoForward(w.ctx, name, enabled); err != nil {
++							w.log.Error("Could not set automatic port forwarding", "err", err)
++							w.toast(L("Could not set automatic port forwarding"))
++						}
++					},
++					OnRemovePortForward: func(name string, forward state.PortForward) {
++						w.confirmRemovePortForward(name, forward)
+ 					},
+ 					OnRemoveShare: func(name string, mount string) {
+ 						w.confirmRemoveShare(name, mount)
+
