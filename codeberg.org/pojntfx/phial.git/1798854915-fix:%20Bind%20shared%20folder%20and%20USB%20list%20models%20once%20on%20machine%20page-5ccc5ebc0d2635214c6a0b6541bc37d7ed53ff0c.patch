@@ -1,0 +1,108 @@
+From 5ccc5ebc0d2635214c6a0b6541bc37d7ed53ff0c Mon Sep 17 00:00:00 2001
+From: Felicitas Pojtinger <felicitas@pojtinger.com>
+Date: Sat, 02 Jan 2027 02:55:15 +0100
+Subject: [PATCH] fix: Bind shared folder and USB list models once on machine page
+
+Signed-off-by: Felicitas Pojtinger <felicitas@pojtinger.com>
+---
+diff --git a/internal/components/machine_page.go b/internal/components/machine_page.go
+index 6cc8dbfbb92931b39019321a4e5e6c2ea0671a3a..6fb451784dfedb516607a86c5b1f51c9ea0a4539 100644
+--- a/internal/components/machine_page.go
++++ b/internal/components/machine_page.go
+@@ -139,6 +139,8 @@ 	busyIndicator        *gtk.Button
+ 	busyIndicatorLabel   *gtk.Label
+ 	installGroup         *adw.PreferencesGroup
+ 	installStepModel     *gio.ListStore
++	sharedFoldersModel   *gio.ListStore
++	usbModel             *gio.ListStore
+ 
+ 	guestApplicationsRow *adw.ActionRow
+ 	remoteDesktopRow     *adw.ActionRow
+@@ -246,6 +248,7 @@ 	}
+ 	page.callbacks = append(page.callbacks, &onViewGrants)
+ 	page.viewGrantsRow.ConnectActivated(&onViewGrants)
+ 
++	page.buildAccessModels()
+ 	page.buildInstallSteps()
+ 	page.Refresh(info)
+ 
+@@ -382,6 +385,9 @@ 	}
+ }
+ 
+ func (p *MachinePage) refreshAccess(info state.MachineInfo) {
++	p.sharedFoldersModel.RemoveAll()
++	p.usbModel.RemoveAll()
++
+ 	for _, callback := range p.accessCallbacks {
+ 		if err := glib.UnrefCallback(callback); err != nil {
+ 			p.log.Error("Could not unref callback", "err", err)
+@@ -420,7 +426,7 @@ 			},
+ 		})
+ 	}
+ 
+-	p.refreshMachineAccessGroup(p.sharedFoldersGroup, rows, L("No Shared Folders"), machineAccessRow{
++	p.refreshMachineAccessGroup(p.sharedFoldersModel, rows, L("No Shared Folders"), machineAccessRow{
+ 		title:     L("Share a _Folder..."),
+ 		startIcon: "folder-new-symbolic",
+ 		sensitive: addable,
+@@ -479,7 +485,7 @@ 			},
+ 		})
+ 	}
+ 
+-	p.refreshMachineAccessGroup(p.usbGroup, rows, L("No USB Devices or Ports"), machineAccessRow{
++	p.refreshMachineAccessGroup(p.usbModel, rows, L("No USB Devices or Ports"), machineAccessRow{
+ 		title:     L("Connect a US_B Device or Port..."),
+ 		startIcon: "list-add-symbolic",
+ 		sensitive: addable,
+@@ -491,9 +497,19 @@ 		},
+ 	})
+ }
+ 
+-func (p *MachinePage) refreshMachineAccessGroup(group *adw.PreferencesGroup, rows []machineAccessRow, emptyTitle string, addRow machineAccessRow) {
+-	model := gio.NewListStore(gTypeMachineAccessRowItem)
++func (p *MachinePage) buildAccessModels() {
++	p.sharedFoldersModel = gio.NewListStore(gTypeMachineAccessRowItem)
++	p.usbModel = gio.NewListStore(gTypeMachineAccessRowItem)
+ 
++	createRow := gtk.ListBoxCreateWidgetFunc(p.createMachineAccessRow)
++	var destroyModel glib.DestroyNotify = func(uintptr) {}
++	p.callbacks = append(p.callbacks, &createRow, &destroyModel)
++
++	p.sharedFoldersGroup.BindModel(p.sharedFoldersModel, &createRow, 0, &destroyModel)
++	p.usbGroup.BindModel(p.usbModel, &createRow, 0, &destroyModel)
++}
++
++func (p *MachinePage) refreshMachineAccessGroup(model *gio.ListStore, rows []machineAccessRow, emptyTitle string, addRow machineAccessRow) {
+ 	for _, row := range rows {
+ 		appendMachineAccessRowItem(model, newMachineAccessRowItem(row))
+ 	}
+@@ -501,16 +517,6 @@ 	if len(rows) == 0 {
+ 		appendMachineAccessRowItem(model, newMachineAccessRowItem(machineAccessRow{title: emptyTitle}))
+ 	}
+ 	appendMachineAccessRowItem(model, newMachineAccessRowItem(addRow))
+-
+-	p.bindMachineAccessModel(group, model)
+-}
+-
+-func (p *MachinePage) bindMachineAccessModel(group *adw.PreferencesGroup, model *gio.ListStore) {
+-	createRow := gtk.ListBoxCreateWidgetFunc(p.createMachineAccessRow)
+-	p.accessCallbacks = append(p.accessCallbacks, &createRow)
+-
+-	group.BindModel(model, &createRow, 0, &destroyMachineAccessModel)
+-	model.Unref()
+ }
+ 
+ func (p *MachinePage) createMachineAccessRow(itemPtr uintptr, _ uintptr) uintptr {
+@@ -1160,6 +1166,11 @@ 				}
+ 
+ 				if p.installStepModel != nil {
+ 					p.installStepModel.Unref()
++				}
++				for _, model := range []*gio.ListStore{p.sharedFoldersModel, p.usbModel} {
++					if model != nil {
++						model.Unref()
++					}
+ 				}
+ 
+ 				pinner.Unpin()
+
